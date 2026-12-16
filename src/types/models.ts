@@ -99,6 +99,41 @@ export interface PromoVideoItem {
   updatedAt?: Timestamp | number | string;
 }
 
+export type DistroKidCardAspectRatio = '9:16' | '1:1' | '4:5' | 'full_width' | 'custom';
+export type DistroKidCardPlacement =
+  | 'feed_showcase'
+  | 'top_banner'
+  | 'in_feed'
+  | 'sticky_bottom'
+  | 'popup'
+  | 'pre_link'
+  | 'all';
+
+export interface DistroKidPromoCard {
+  id: string;
+  title: string;
+  artistName?: string;
+  badgeText?: string;
+  ctaText?: string;
+  imageUrl: string;
+  aspectRatio: DistroKidCardAspectRatio;
+  customWidth?: number;
+  customHeight?: number;
+  primaryUrl: string;
+  spotifyUrl?: string;
+  appleMusicUrl?: string;
+  youtubeUrl?: string;
+  placement: DistroKidCardPlacement;
+  inFeedInterval?: number;
+  cssAnimation?: AdCssAnimation;
+  startDate?: string;
+  endDate?: string;
+  isActive: boolean;
+  clicks: number;
+  createdAt?: Timestamp | number | string;
+  updatedAt?: Timestamp | number | string;
+}
+
 export interface AnnouncementItem {
   id: string;
   title: string;
@@ -162,6 +197,33 @@ export interface CoinDiscountEventConfig {
 
 export type PreLinkTimerSplitMode = 'auto_50_50' | 'custom';
 
+export interface CoinTopUpPackage {
+  id: string;
+  label: string;
+  coins: number;
+  bonusCoins: number;
+  price: number;
+  isRecommended?: boolean;
+}
+
+export interface CoinTopUpRequestItem {
+  id: string;
+  walletCode: string;
+  deviceId: string;
+  packageId?: string;
+  packageLabel: string;
+  coins: number;
+  bonusCoins: number;
+  amount: number;
+  currency: string;
+  receiptImage: string;
+  note?: string;
+  status: VipRequestStatus;
+  adminNote?: string;
+  createdAt?: Timestamp | number | string;
+  updatedAt?: Timestamp | number | string;
+}
+
 export interface ChannelSettings {
   channelName: string;
   channelHandle: string;
@@ -195,6 +257,16 @@ export interface ChannelSettings {
   referralWelcomeCoins?: number;
   coinLabel?: string;
   coinDiscountEvent?: CoinDiscountEventConfig;
+  coinTopUpEnabled?: boolean;
+  coinTopUpCurrency?: string;
+  coinTopUpPackages?: CoinTopUpPackage[];
+  coinTopUpCustomRatePerUnit?: number;
+  coinTopUpMinCustomCoins?: number;
+  adRewardEnabled?: boolean;
+  adRewardCoinsPerClick?: number;
+  adRewardDailyLimit?: number;
+  adRewardCooldownSeconds?: number;
+  adRewardMinViewSeconds?: number;
   updatedAt?: Timestamp | number | string;
 }
 
@@ -202,6 +274,8 @@ export type CoinTransactionType =
   | 'referral_reward'
   | 'welcome_bonus'
   | 'video_unlock'
+  | 'coin_topup'
+  | 'ad_reward'
   | 'admin_grant'
   | 'admin_deduct';
 
@@ -223,6 +297,8 @@ export interface UserWallet {
   totalSpent: number;
   referralCount: number;
   referredByCode?: string;
+  adRewardDateKey?: string;
+  adRewardDailyCount?: number;
   unlockedItems: string[]; // e.g. 'movie:<id>' or 'ep:<movieId>:<epId>'
   recentTransactions: CoinTransaction[];
   createdAt?: Timestamp | number | string;
@@ -283,10 +359,12 @@ export interface BackupSnapshot {
     ads: Array<Record<string, unknown>>;
     sponsors: Array<Record<string, unknown>>;
     promo_videos: Array<Record<string, unknown>>;
+    distrokid_cards?: Array<Record<string, unknown>>;
     announcements: Array<Record<string, unknown>>;
     vip_requests: Array<Record<string, unknown>>;
     vip_passes: Array<Record<string, unknown>>;
     wallets?: Array<Record<string, unknown>>;
     referrals?: Array<Record<string, unknown>>;
+    coin_topup_requests?: Array<Record<string, unknown>>;
   };
 }

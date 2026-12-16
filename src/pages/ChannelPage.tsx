@@ -10,6 +10,7 @@ import {
   Clock,
   Coins,
   Copy,
+  CreditCard,
   Crown,
   Film,
   Flame,
@@ -22,7 +23,9 @@ import {
   Search,
   Share2,
   ShieldCheck,
+  Sparkles,
   Sun,
+  Timer,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -35,20 +38,26 @@ import {
 import { auth } from '../lib/firebase';
 import {
   formatRemainingCountdown,
+  getLastAdRewardMs,
   getLastSeenAnnouncementMs,
   getOrCreateDeviceId,
   getOrCreateWalletCode,
+  getPendingTopUpRequestId,
   getPendingVipRequestId,
   getStoredVipSession,
   hasLocalReferralBeenProcessed,
   markLocalReferralProcessed,
+  savePendingTopUpRequestId,
   savePendingVipRequestId,
   saveStoredVipSession,
+  setLastAdRewardMs,
   setLastSeenAnnouncementMs,
 } from '../lib/deviceVip';
 import {
+  claimAdRewardCoins,
   ensureUserWalletAndClaimReferral,
   incrementAdClicks,
+  incrementDistroKidCardClicks,
   incrementMovieViews,
   incrementPromoClicks,
   incrementSponsorClicks,
@@ -57,7 +66,9 @@ import {
   subscribeAds,
   subscribeAnnouncements,
   subscribeChannelSettings,
+  subscribeDistroKidCards,
   subscribeMovies,
+  subscribeOwnCoinTopUpRequest,
   subscribeOwnVipRequest,
   subscribePromoVideos,
   subscribeSponsors,
@@ -66,8 +77,8 @@ import {
   unlockVideoWithCoins,
 } from '../lib/firestoreService';
 import { sanitizeExternalUrl, sanitizeImageSrc } from '../lib/imageUtils';
-import { isEffectiveSafeMode } from '../lib/quotaGuard';
-import { DEFAULT_CHANNEL_SETTINGS } from '../lib/seedData';
+import { getTodayDateKey, isEffectiveSafeMode } from '../lib/quotaGuard';
+import { DEFAULT_CHANNEL_SETTINGS, STARTER_DISTROKID_CARDS } from '../lib/seedData';
 import {
   AdBannerCard,
   isItemScheduledNow,
@@ -76,6 +87,7 @@ import {
 } from '../components/AdCreativeSlot';
 import { CoinUnlockModal } from '../components/CoinUnlockModal';
 import { CoinWalletModal, type WalletModalTab } from '../components/CoinWalletModal';
+import { DistroKidPromoCardView, DistroKidPromoShelf } from '../components/DistroKidPromoCards';
 import { MoviePostCard } from '../components/MoviePostCard';
 import { NotificationDrawer } from '../components/NotificationDrawer';
 import { PreLinkAdModal } from '../components/PreLinkAdModal';
@@ -87,6 +99,8 @@ import type {
   AdItem,
   AnnouncementItem,
   ChannelSettings,
+  CoinTopUpRequestItem,
+  DistroKidPromoCard,
   LocalVipSession,
   Movie,
   PromoVideoItem,
@@ -123,6 +137,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const [ads, setAds] = useState<AdItem[]>([]);
   const [sponsors, setSponsors] = useState<SponsorItem[]>([]);
   const [promoVideos, setPromoVideos] = useState<PromoVideoItem[]>([]);
+  const [distroKidCards, setDistroKidCards] = useState<DistroKidPromoCard[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -134,6 +149,19 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const [pendingRequestId, setPendingRequestId] = useState<string | null>(() => getPendingVipRequestId());
   const [pendingRequest, setPendingRequest] = useState<VipRequestItem | null>(null);
   const [justUnlockedVipCode, setJustUnlockedVipCode] = useState<string | null>(null);
+  const [pendingTopUpRequestId, setPendingTopUpRequestId] = useState<string | null>(() =>
+    getPendingTopUpRequestId()
+  );
+  const [pendingTopUpRequest, setPendingTopUpRequest] = useState<CoinTopUpRequestItem | null>(null);
+  const [topUpApprovedToast, setTopUpApprovedToast] = useState<string | null>(null);
+
+  // Direct Website Ad Click -> Claimable Gold Coin Reward Prompt
+  const [pendingFeedAdReward, setPendingFeedAdReward] = useState<{
+    adTitle: string;
+    waitLeftSec: number;
+  } | null>(null);
+  const [claimingFeedAdReward, setClaimingFeedAdReward] = useState(false);
+  const [feedAdRewardNotice, setFeedAdRewardNotice] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [vipModalOpen, setVipModalOpen] = useState(false);
@@ -155,6 +183,11 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const coinLabel = settings.coinLabel || 'កាក់មាស';
   const rewardCoins = Math.max(0, Number(settings.referralRewardCoins ?? 10) || 0);
   const referralEnabled = settings.referralEnabled !== false;
+  const adRewardEnabled = settings.adRewardEnabled !== false;
+  const adRewardPerClick = Math.max(1, Math.floor(Number(settings.adRewardCoinsPerClick ?? 2) || 2));
+  const adRewardDailyLimit = Math.max(1, Math.floor(Number(settings.adRewardDailyLimit ?? 10) || 10));
+  const adRewardMinViewSec = Math.max(0, Math.floor(Number(settings.adRewardMinViewSeconds ?? 5) || 0));
+  const adRewardCooldownSec = Math.max(0, Math.floor(Number(settings.adRewardCooldownSeconds ?? 15) || 0));
 
   const unlockedKeys = useMemo(
     () => new Set<string>(wallet?.unlockedItems || []),
@@ -342,6 +375,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     const unsubPromos = subscribePromoVideos(effectiveSafeMode, cacheTtl, (items) => {
       if (mounted) setPromoVideos(items);
     });
+    const unsubDistroKid = subscribeDistroKidCards(effectiveSafeMode, cacheTtl, (items) => {
+      if (mounted) setDistroKidCards(items);
+    });
     const unsubAnn = subscribeAnnouncements(effectiveSafeMode, cacheTtl, (items) => {
       if (mounted) setAnnouncements(items);
     });
@@ -352,6 +388,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
       unsubAds();
       unsubSponsors();
       unsubPromos();
+      unsubDistroKid();
       unsubAnn();
     };
   }, [effectiveSafeMode, cacheTtl]);
@@ -381,7 +418,46 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     return unsub;
   }, [pendingRequestId]);
 
-  // Dwell-gated Popup Ad (Free users only)
+  // Real-time automatic Gold Coin Top-Up approval listener
+  useEffect(() => {
+    if (!pendingTopUpRequestId) {
+      setPendingTopUpRequest(null);
+      return;
+    }
+    const unsub = subscribeOwnCoinTopUpRequest(pendingTopUpRequestId, (req) => {
+      setPendingTopUpRequest(req);
+      if (req && req.status === 'approved') {
+        const totalAdded = (req.coins || 0) + (req.bonusCoins || 0);
+        setTopUpApprovedToast(
+          `បញ្ចូលកាក់មាសជោគជ័យ! +${totalAdded.toLocaleString()} ${coinLabel} ត្រូវបានបញ្ចូលក្នុងកាបូប ${walletCode} របស់អ្នករួចរាល់!`
+        );
+        savePendingTopUpRequestId(null);
+        setPendingTopUpRequestId(null);
+      }
+    });
+    return unsub;
+  }, [pendingTopUpRequestId, coinLabel, walletCode]);
+
+  // Countdown for feed ad click reward verification
+  useEffect(() => {
+    if (!pendingFeedAdReward || pendingFeedAdReward.waitLeftSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setPendingFeedAdReward((prev) =>
+        prev ? { ...prev, waitLeftSec: Math.max(0, prev.waitLeftSec - 1) } : null
+      );
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pendingFeedAdReward]);
+
+  const effectiveDistroKidCards = useMemo<DistroKidPromoCard[]>(() => {
+    const raw =
+      distroKidCards.length > 0
+        ? distroKidCards
+        : (STARTER_DISTROKID_CARDS as DistroKidPromoCard[]);
+    return raw.filter((c) => c.isActive && isItemScheduledNow(c.startDate, c.endDate));
+  }, [distroKidCards]);
+
+  // Dwell-gated Popup Ad OR Popup DistroKid Promo Card (Free users only)
   const popupAd = useMemo(
     () =>
       ads.find(
@@ -390,13 +466,18 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     [ads]
   );
 
+  const popupDistroKidCard = useMemo(
+    () => effectiveDistroKidCards.find((c) => c.placement === 'popup') || null,
+    [effectiveDistroKidCards]
+  );
+
   useEffect(() => {
-    if (isVip || !popupAd || popupAdDismissed) return;
+    if (isVip || (!popupAd && !popupDistroKidCard) || popupAdDismissed) return;
     const timer = window.setTimeout(() => {
       setPopupAdOpen(true);
     }, 14_000);
     return () => window.clearTimeout(timer);
-  }, [isVip, popupAd, popupAdDismissed]);
+  }, [isVip, popupAd, popupDistroKidCard, popupAdDismissed]);
 
   // Computed lists & filters
   const categories = useMemo(() => {
@@ -482,10 +563,107 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     [ads]
   );
 
+  const topBannerDistroKidCards = useMemo(
+    () => effectiveDistroKidCards.filter((c) => c.placement === 'top_banner'),
+    [effectiveDistroKidCards]
+  );
+
+  const shelfDistroKidCards = useMemo(
+    () =>
+      effectiveDistroKidCards.filter(
+        (c) => c.placement === 'feed_showcase' || c.placement === 'all'
+      ),
+    [effectiveDistroKidCards]
+  );
+
+  const inFeedDistroKidCards = useMemo(
+    () => effectiveDistroKidCards.filter((c) => c.placement === 'in_feed'),
+    [effectiveDistroKidCards]
+  );
+
+  const stickyBottomDistroKidCard = useMemo(
+    () => effectiveDistroKidCards.find((c) => c.placement === 'sticky_bottom') || null,
+    [effectiveDistroKidCards]
+  );
+
   const unreadAnnouncementCount = useMemo(
     () => announcements.filter((a) => timestampToMs(a.createdAt) > lastSeenAnnMs).length,
     [announcements, lastSeenAnnMs]
   );
+
+  // Trigger a claimable Gold Coin reward toast when viewer clicks an ad on the site
+  const triggerFeedAdEngagementReward = (adTitle: string) => {
+    if (!adRewardEnabled) return;
+    const todayKey = getTodayDateKey();
+    const todayCount = wallet?.adRewardDateKey === todayKey ? wallet.adRewardDailyCount || 0 : 0;
+    if (todayCount >= adRewardDailyLimit) return;
+    const lastMs = getLastAdRewardMs();
+    if (adRewardCooldownSec > 0 && lastMs > 0 && Date.now() - lastMs < adRewardCooldownSec * 1000) {
+      return;
+    }
+    setFeedAdRewardNotice(null);
+    setPendingFeedAdReward({
+      adTitle,
+      waitLeftSec: adRewardMinViewSec,
+    });
+  };
+
+  const handleClaimFeedAdReward = async () => {
+    if (!pendingFeedAdReward || pendingFeedAdReward.waitLeftSec > 0) return;
+    setClaimingFeedAdReward(true);
+    try {
+      let activeWallet = wallet;
+      if (!activeWallet) {
+        const initRes = await ensureUserWalletAndClaimReferral({
+          walletCode,
+          deviceId,
+          referrerCode: null,
+          settings,
+        });
+        activeWallet = initRes.wallet;
+      }
+      if (!activeWallet) return;
+      const updated = await claimAdRewardCoins({
+        wallet: activeWallet,
+        settings,
+        adTitle: pendingFeedAdReward.adTitle,
+      });
+      setLastAdRewardMs(Date.now());
+      setWallet(updated);
+      setPendingFeedAdReward(null);
+      setFeedAdRewardNotice(`ទទួលបាន +${adRewardPerClick} ${coinLabel} ពីការមើល Ads ជោគជ័យ!`);
+      window.setTimeout(() => setFeedAdRewardNotice(null), 4000);
+    } catch (err) {
+      setFeedAdRewardNotice(err instanceof Error ? err.message : 'Unable to claim ad reward.');
+      setPendingFeedAdReward(null);
+    } finally {
+      setClaimingFeedAdReward(false);
+    }
+  };
+
+  const handleTrackAdClick = (ad: AdItem, offerReward = true) => {
+    void incrementAdClicks(ad.id, effectiveSafeMode);
+    if (offerReward && ad.targetUrl !== '#vip') {
+      triggerFeedAdEngagementReward(ad.title);
+    }
+  };
+
+  const handleTrackSponsorClick = (sp: SponsorItem, offerReward = true) => {
+    void incrementSponsorClicks(sp.id, effectiveSafeMode);
+    if (offerReward) triggerFeedAdEngagementReward(sp.name);
+  };
+
+  const handleTrackPromoClick = (pr: PromoVideoItem, offerReward = true) => {
+    void incrementPromoClicks(pr.id, effectiveSafeMode);
+    if (offerReward) triggerFeedAdEngagementReward(pr.title);
+  };
+
+  const handleTrackDistroKidClick = (card: DistroKidPromoCard, offerReward = true) => {
+    if (distroKidCards.some((d) => d.id === card.id)) {
+      void incrementDistroKidCardClicks(card.id, effectiveSafeMode);
+    }
+    if (offerReward) triggerFeedAdEngagementReward(card.title);
+  };
 
   const openWalletModal = (nextTab: WalletModalTab) => {
     setWalletModalTab(nextTab);
@@ -617,8 +795,8 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => openWalletModal('report')}
-              title={`Gold Coin Wallet & Usage Report (${coinLabel})`}
+              onClick={() => openWalletModal('topup')}
+              title={`Gold Coin Wallet, Top-Up & Earn from Ads (${coinLabel})`}
               className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-mono font-bold whitespace-nowrap shrink-0 transition-colors"
             >
               <Coins className="w-4 h-4 shrink-0 text-amber-500" />
@@ -781,23 +959,41 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             </div>
           </div>
 
-          {/* Gold Coin Wallet & Invite Friends Sidebar Card */}
+          {/* Gold Coin Wallet, Top-Up & Earn from Ads Sidebar Card */}
           <div className="rounded-2xl border border-amber-500/30 bg-white dark:bg-[#17212B] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
                 <Coins className="w-4 h-4 text-amber-500" />
-                <span>កាបូបកាក់មាស (Gold Wallet)</span>
+                <span>កាបូប{coinLabel} (Gold Wallet)</span>
               </div>
               <span className="font-mono font-bold text-sm text-amber-600 dark:text-amber-400">
                 {(wallet?.balance || 0).toLocaleString()} {coinLabel}
               </span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              {referralEnabled
-                ? `ណែនាំមិត្តភក្តិ ១ នាក់ ទទួលបាន +${rewardCoins} ${coinLabel} ដើម្បីដោះសោរឿងជាប់កាក់មាស!`
+              {adRewardEnabled
+                ? `មើល Ads (+${adRewardPerClick} ${coinLabel}/ដង), ណែនាំមិត្ត (+${rewardCoins}) ឬ Top-Up តាម KHQR ដើម្បីដោះសោរឿងពិសេស!`
+                : referralEnabled
+                ? `ណែនាំមិត្តភក្តិ ១ នាក់ ទទួលបាន +${rewardCoins} ${coinLabel} ឬ Top-Up តាម KHQR!`
                 : 'ប្រើកាក់មាសដើម្បីដោះសោរឿងជាប់កាក់មាស និងពិនិត្យរបាយការណ៍ប្រើប្រាស់។'}
             </p>
             <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => openWalletModal('topup')}
+                className="py-2 px-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                Top-Up កាក់
+              </button>
+              <button
+                type="button"
+                onClick={() => openWalletModal('earn_ads')}
+                className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                រកកាក់ពី Ads
+              </button>
               <button
                 type="button"
                 onClick={() => openWalletModal('invite')}
@@ -910,7 +1106,82 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             </div>
           )}
 
-          {/* Pending Payment Indicator */}
+          {/* Approved Gold Coin Top-Up Celebration Toast */}
+          {topUpApprovedToast && (
+            <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/15 p-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <div className="text-xs sm:text-sm font-semibold text-emerald-900 dark:text-emerald-200">
+                  {topUpApprovedToast}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTopUpApprovedToast(null)}
+                className="text-emerald-700 dark:text-emerald-300 p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Direct Feed Ad-Click Reward Banner */}
+          {pendingFeedAdReward && (
+            <div className="rounded-2xl border border-emerald-500/45 bg-emerald-500/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 text-xs">
+                  <div className="font-bold text-slate-900 dark:text-white truncate">
+                    រង្វាន់មើល Ads: {pendingFeedAdReward.adTitle}
+                  </div>
+                  <div className="text-slate-600 dark:text-slate-300">
+                    {pendingFeedAdReward.waitLeftSec > 0
+                      ? `កំពុងផ្ទៀងផ្ទាត់ការចូលមើល Ads (${pendingFeedAdReward.waitLeftSec}s)...`
+                      : `រួចរាល់! ចុចប៊ូតុងខាងស្តាំដើម្បីទទួល +${adRewardPerClick} ${coinLabel}`}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {pendingFeedAdReward.waitLeftSec > 0 ? (
+                  <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/80 dark:bg-[#0E1621] text-xs font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                    <Timer className="w-3.5 h-3.5 animate-spin" />
+                    {pendingFeedAdReward.waitLeftSec}s
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={claimingFeedAdReward}
+                    onClick={() => void handleClaimFeedAdReward()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
+                  >
+                    <Coins className="w-3.5 h-3.5" />
+                    {claimingFeedAdReward ? 'កំពុងបញ្ចូល...' : `ទទួល +${adRewardPerClick} ${coinLabel}`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPendingFeedAdReward(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                  aria-label="Dismiss reward"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {feedAdRewardNotice && (
+            <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 flex items-center justify-between gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+              <span>{feedAdRewardNotice}</span>
+              <button type="button" onClick={() => setFeedAdRewardNotice(null)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Pending VIP Payment Indicator */}
           {!isVip && pendingRequest && pendingRequest.status === 'pending' && (
             <button
               type="button"
@@ -923,6 +1194,25 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               </div>
               <span className="text-xs font-semibold text-[#0088CC] dark:text-[#2AABEE] whitespace-nowrap">
                 View Status
+              </span>
+            </button>
+          )}
+
+          {/* Pending Gold Coin Top-Up Indicator */}
+          {pendingTopUpRequest && pendingTopUpRequest.status === 'pending' && (
+            <button
+              type="button"
+              onClick={() => openWalletModal('topup')}
+              className="w-full text-left rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex items-center justify-between gap-3"
+            >
+              <div className="text-xs sm:text-sm text-slate-800 dark:text-slate-100">
+                <strong className="text-amber-700 dark:text-amber-300">
+                  សំណើ Top-Up +{(pendingTopUpRequest.coins + (pendingTopUpRequest.bonusCoins || 0)).toLocaleString()} {coinLabel} កំពុងរង់ចាំអនុម័ត
+                </strong>{' '}
+                · កាក់មាសនឹងចូលកាបូបដោយស្វ័យប្រវត្តិពេល Admin បញ្ជាក់។
+              </div>
+              <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                មើលស្ថានភាព
               </span>
             </button>
           )}
@@ -1188,8 +1478,25 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
           {!isVip && activeTopBanners.length > 0 && (
             <AdBannerCard
               ad={activeTopBanners[0]}
-              onClickAd={(ad) => void incrementAdClicks(ad.id, effectiveSafeMode)}
+              onClickAd={(ad) => handleTrackAdClick(ad)}
               onOpenVip={() => setVipModalOpen(true)}
+            />
+          )}
+
+          {/* Top Banner DistroKid Promo Cards (when configured with placement === 'top_banner') */}
+          {topBannerDistroKidCards.length > 0 && (
+            <DistroKidPromoCardView
+              card={topBannerDistroKidCards[0]}
+              variant="spotlight"
+              onClickCard={(card) => handleTrackDistroKidClick(card)}
+            />
+          )}
+
+          {/* DistroKid Promo Cards Showcase (1080×1920 / 9:16 Vertical Releases) */}
+          {shelfDistroKidCards.length > 0 && (
+            <DistroKidPromoShelf
+              cards={shelfDistroKidCards}
+              onClickCard={(card) => handleTrackDistroKidClick(card)}
             />
           )}
 
@@ -1269,22 +1576,35 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                     {matchingInFeedAd && (
                       <AdBannerCard
                         ad={matchingInFeedAd}
-                        onClickAd={(ad) => void incrementAdClicks(ad.id, effectiveSafeMode)}
+                        onClickAd={(ad) => handleTrackAdClick(ad)}
                         onOpenVip={() => setVipModalOpen(true)}
                       />
                     )}
                     {matchingSponsor && (
                       <SponsorBannerCard
                         sponsor={matchingSponsor}
-                        onClickSponsor={(sp) => void incrementSponsorClicks(sp.id, effectiveSafeMode)}
+                        onClickSponsor={(sp) => handleTrackSponsorClick(sp)}
                       />
                     )}
                     {matchingPromo && (
                       <PromoVideoCard
                         promo={matchingPromo}
-                        onClickPromo={(pr) => void incrementPromoClicks(pr.id, effectiveSafeMode)}
+                        onClickPromo={(pr) => handleTrackPromoClick(pr)}
                       />
                     )}
+                    {(() => {
+                      const matchingDk = inFeedDistroKidCards.find(
+                        (c) => postNum % Math.max(1, c.inFeedInterval || 4) === 0
+                      );
+                      if (!matchingDk) return null;
+                      return (
+                        <DistroKidPromoCardView
+                          card={matchingDk}
+                          variant="spotlight"
+                          onClickCard={(card) => handleTrackDistroKidClick(card)}
+                        />
+                      );
+                    })()}
                   </React.Fragment>
                 );
               })}
@@ -1314,17 +1634,25 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         </main>
       </div>
 
-      {/* Compact Sticky Bottom Ad (Free Users Only, Dismissible, positioned cleanly above Bottom Invite Bar) */}
-      {!isVip && stickyBottomAd && !dismissedStickyAd && (
+      {/* Compact Sticky Bottom Ad OR Sticky DistroKid Promo Card (Free Users Only, Dismissible) */}
+      {!isVip && (stickyBottomAd || stickyBottomDistroKidCard) && !dismissedStickyAd && (
         <div className="fixed bottom-16 left-0 right-0 z-20 px-2 py-1.5 bg-white/95 dark:bg-[#17212B]/95 backdrop-blur border-t border-slate-200 dark:border-white/10">
           <div className="max-w-3xl mx-auto flex items-center gap-2">
             <div className="flex-1 min-w-0">
-              <AdBannerCard
-                ad={stickyBottomAd}
-                compact
-                onClickAd={(ad) => void incrementAdClicks(ad.id, effectiveSafeMode)}
-                onOpenVip={() => setVipModalOpen(true)}
-              />
+              {stickyBottomAd ? (
+                <AdBannerCard
+                  ad={stickyBottomAd}
+                  compact
+                  onClickAd={(ad) => handleTrackAdClick(ad)}
+                  onOpenVip={() => setVipModalOpen(true)}
+                />
+              ) : stickyBottomDistroKidCard ? (
+                <DistroKidPromoCardView
+                  card={stickyBottomDistroKidCard}
+                  variant="bar"
+                  onClickCard={(card) => handleTrackDistroKidClick(card)}
+                />
+              ) : null}
             </div>
             <button
               type="button"
@@ -1464,8 +1792,8 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         </div>
       </nav>
 
-      {/* Dwell-Gated Popup Ad (Free Users Only) */}
-      {!isVip && popupAd && popupAdOpen && !popupAdDismissed && (
+      {/* Dwell-Gated Popup Ad OR Popup DistroKid Card (Free Users Only) */}
+      {!isVip && (popupAd || popupDistroKidCard) && popupAdOpen && !popupAdDismissed && (
         <div
           className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
@@ -1485,19 +1813,31 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 Close
               </button>
             </div>
-            <AdBannerCard
-              ad={popupAd}
-              onClickAd={(ad) => {
-                void incrementAdClicks(ad.id, effectiveSafeMode);
-                setPopupAdOpen(false);
-                setPopupAdDismissed(true);
-              }}
-              onOpenVip={() => {
-                setPopupAdOpen(false);
-                setPopupAdDismissed(true);
-                setVipModalOpen(true);
-              }}
-            />
+            {popupAd ? (
+              <AdBannerCard
+                ad={popupAd}
+                onClickAd={(ad) => {
+                  handleTrackAdClick(ad);
+                  setPopupAdOpen(false);
+                  setPopupAdDismissed(true);
+                }}
+                onOpenVip={() => {
+                  setPopupAdOpen(false);
+                  setPopupAdDismissed(true);
+                  setVipModalOpen(true);
+                }}
+              />
+            ) : popupDistroKidCard ? (
+              <DistroKidPromoCardView
+                card={popupDistroKidCard}
+                variant="spotlight"
+                onClickCard={(card) => {
+                  handleTrackDistroKidClick(card);
+                  setPopupAdOpen(false);
+                  setPopupAdDismissed(true);
+                }}
+              />
+            ) : null}
           </div>
         </div>
       )}
@@ -1509,11 +1849,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         ads={ads}
         sponsors={sponsors}
         promoVideos={promoVideos}
+        distroKidCards={effectiveDistroKidCards}
         onClose={() => setPreLinkTarget(null)}
         onOpenVip={() => setVipModalOpen(true)}
-        onClickAd={(ad) => void incrementAdClicks(ad.id, effectiveSafeMode)}
-        onClickSponsor={(sp) => void incrementSponsorClicks(sp.id, effectiveSafeMode)}
-        onClickPromo={(pr) => void incrementPromoClicks(pr.id, effectiveSafeMode)}
+        onClickAd={(ad) => handleTrackAdClick(ad, false)}
+        onClickSponsor={(sp) => handleTrackSponsorClick(sp, false)}
+        onClickPromo={(pr) => handleTrackPromoClick(pr, false)}
+        onClickDistroKidCard={(card) => handleTrackDistroKidClick(card, false)}
       />
 
       {/* Gold Coin Video Unlock Confirmation Modal */}
@@ -1523,24 +1865,38 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         settings={settings}
         onClose={() => setCoinUnlockTarget(null)}
         onConfirmUnlock={handleConfirmCoinUnlock}
+        onOpenTopUp={() => openWalletModal('topup')}
+        onOpenEarnAds={() => openWalletModal('earn_ads')}
         onOpenInvite={() => openWalletModal('invite')}
         onOpenVip={() => setVipModalOpen(true)}
       />
 
-      {/* Gold Coin Wallet, Invite Friends & Usage Report Modal */}
+      {/* Gold Coin Wallet, Top-Up KHQR, Earn from Ads, Invite Friends & Usage Report Modal */}
       <CoinWalletModal
         isOpen={walletModalOpen}
         initialTab={walletModalTab}
         onClose={() => setWalletModalOpen(false)}
         settings={settings}
+        deviceId={deviceId}
         walletCode={walletCode}
         wallet={wallet}
         movies={movies}
+        ads={ads}
+        sponsors={sponsors}
+        promoVideos={promoVideos}
+        distroKidCards={effectiveDistroKidCards}
+        pendingTopUpRequest={pendingTopUpRequest}
+        onPendingTopUpRequestIdChange={setPendingTopUpRequestId}
+        onWalletUpdated={setWallet}
         onWalletCodeChange={(nextCode, restored) => {
           setWalletCode(nextCode);
           setWallet(restored);
         }}
         onSelectMovieId={scrollToMovie}
+        onClickAd={(ad) => handleTrackAdClick(ad, false)}
+        onClickSponsor={(sp) => handleTrackSponsorClick(sp, false)}
+        onClickPromo={(pr) => handleTrackPromoClick(pr, false)}
+        onClickDistroKidCard={(card) => handleTrackDistroKidClick(card, false)}
       />
 
       {/* Zero-Login VIP & QR Payment Modal */}

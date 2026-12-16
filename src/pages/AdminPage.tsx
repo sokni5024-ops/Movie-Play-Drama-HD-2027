@@ -32,12 +32,14 @@ import {
   exportFullFirestoreBackup,
   getEstimatedStorageFromData,
   subscribeAds,
+  subscribeAllCoinTopUpRequestsAdmin,
   subscribeAllReferralsAdmin,
   subscribeAllVipPassesAdmin,
   subscribeAllVipRequestsAdmin,
   subscribeAllWalletsAdmin,
   subscribeAnnouncements,
   subscribeChannelSettings,
+  subscribeDistroKidCards,
   subscribeMovies,
   subscribePromoVideos,
   subscribeSponsors,
@@ -58,6 +60,8 @@ import type {
   AnnouncementItem,
   BackupSnapshot,
   ChannelSettings,
+  CoinTopUpRequestItem,
+  DistroKidPromoCard,
   Movie,
   PromoVideoItem,
   ReferralRecord,
@@ -97,9 +101,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
   const [ads, setAds] = useState<AdItem[]>([]);
   const [sponsors, setSponsors] = useState<SponsorItem[]>([]);
   const [promoVideos, setPromoVideos] = useState<PromoVideoItem[]>([]);
+  const [distroKidCards, setDistroKidCards] = useState<DistroKidPromoCard[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
   const [vipRequests, setVipRequests] = useState<VipRequestItem[]>([]);
   const [vipPasses, setVipPasses] = useState<VipPassItem[]>([]);
+  const [coinTopUpRequests, setCoinTopUpRequests] = useState<CoinTopUpRequestItem[]>([]);
   const [wallets, setWallets] = useState<UserWallet[]>([]);
   const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
   const [permissionError, setPermissionError] = useState<string | null>(null);
@@ -143,9 +149,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
       subscribeAds(false, 20, setAds, handleErr),
       subscribeSponsors(false, 20, setSponsors, handleErr),
       subscribePromoVideos(false, 20, setPromoVideos, handleErr),
+      subscribeDistroKidCards(false, 20, setDistroKidCards, handleErr),
       subscribeAnnouncements(false, 20, setAnnouncements, handleErr),
       subscribeAllVipRequestsAdmin(setVipRequests, handleErr),
       subscribeAllVipPassesAdmin(setVipPasses, handleErr),
+      subscribeAllCoinTopUpRequestsAdmin(setCoinTopUpRequests, handleErr),
       subscribeAllWalletsAdmin(setWallets, handleErr),
       subscribeAllReferralsAdmin(setReferrals, handleErr),
     ];
@@ -178,19 +186,39 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
         ads,
         sponsors,
         promoVideos,
+        distroKidCards,
         announcements,
         vipRequests,
         vipPasses,
+        coinTopUpRequests,
         wallets,
         referrals,
         settings,
       }),
-    [movies, ads, sponsors, promoVideos, announcements, vipRequests, vipPasses, wallets, referrals, settings]
+    [
+      movies,
+      ads,
+      sponsors,
+      promoVideos,
+      distroKidCards,
+      announcements,
+      vipRequests,
+      vipPasses,
+      coinTopUpRequests,
+      wallets,
+      referrals,
+      settings,
+    ]
   );
 
   const pendingPaymentCount = useMemo(
     () => vipRequests.filter((r) => r.status === 'pending').length,
     [vipRequests]
+  );
+
+  const pendingTopUpCount = useMemo(
+    () => coinTopUpRequests.filter((r) => r.status === 'pending').length,
+    [coinTopUpRequests]
   );
 
   const liveDiscountEventCount = useMemo(() => {
@@ -335,8 +363,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
     },
     {
       id: 'coins',
-      label: 'Gold Coins & Referrals',
+      label: 'Gold Coins, Top-Up & Ads',
       icon: <Coins className="w-4 h-4" />,
+      badge: pendingTopUpCount,
     },
     {
       id: 'events',
@@ -520,6 +549,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
             ads={ads}
             sponsors={sponsors}
             promoVideos={promoVideos}
+            distroKidCards={distroKidCards}
           />
         )}
 
@@ -536,6 +566,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
             settings={settings}
             wallets={wallets}
             referrals={referrals}
+            coinTopUpRequests={coinTopUpRequests}
             onJumpToMovies={() => setActiveTab('movies')}
           />
         )}

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Coins, Crown, Flame, LockOpen, UserPlus, X } from 'lucide-react';
+import { Coins, CreditCard, Crown, Flame, LockOpen, Sparkles, UserPlus, X } from 'lucide-react';
 import type { ChannelSettings, UserWallet, WatchTarget } from '../types/models';
 
 interface CoinUnlockModalProps {
@@ -8,6 +8,8 @@ interface CoinUnlockModalProps {
   settings: ChannelSettings;
   onClose: () => void;
   onConfirmUnlock: (target: WatchTarget) => Promise<void>;
+  onOpenTopUp: () => void;
+  onOpenEarnAds: () => void;
   onOpenInvite: () => void;
   onOpenVip: () => void;
 }
@@ -18,6 +20,8 @@ export const CoinUnlockModal: React.FC<CoinUnlockModalProps> = ({
   settings,
   onClose,
   onConfirmUnlock,
+  onOpenTopUp,
+  onOpenEarnAds,
   onOpenInvite,
   onOpenVip,
 }) => {
@@ -34,6 +38,9 @@ export const CoinUnlockModal: React.FC<CoinUnlockModalProps> = ({
   const hasEnough = balance >= cost;
   const shortfall = Math.max(0, cost - balance);
   const rewardPerFriend = Math.max(0, Number(settings.referralRewardCoins ?? 10) || 0);
+  const adRewardPerClick = Math.max(1, Math.floor(Number(settings.adRewardCoinsPerClick ?? 2) || 2));
+  const adRewardEnabled = settings.adRewardEnabled !== false;
+  const topUpEnabled = settings.coinTopUpEnabled !== false;
 
   const handleUnlock = async () => {
     setBusy(true);
@@ -59,7 +66,7 @@ export const CoinUnlockModal: React.FC<CoinUnlockModalProps> = ({
           <div className="flex items-center gap-2">
             <Coins className="w-5 h-5 text-amber-500" />
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              ដោះសោដោយកាក់មាស
+              ដោះសោដោយ{coinLabel}
             </h3>
           </div>
           <button
@@ -160,21 +167,47 @@ export const CoinUnlockModal: React.FC<CoinUnlockModalProps> = ({
               </button>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300 text-center">
-                កាក់មាសមិនគ្រប់គ្រាន់ទេ! អ្នកត្រូវការ{' '}
+                {coinLabel}មិនគ្រប់គ្រាន់ទេ! អ្នកត្រូវការ{' '}
                 <strong className="font-mono">{shortfall.toLocaleString()} {coinLabel}</strong> បន្ថែមទៀត។
               </div>
+              {topUpEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenTopUp();
+                  }}
+                  className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-sm font-bold transition-colors"
+                >
+                  <CreditCard className="w-4 h-4" />
+                  បញ្ចូល{coinLabel} (Top-Up KHQR)
+                </button>
+              )}
+              {adRewardEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenEarnAds();
+                  }}
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold transition-colors"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  រក{coinLabel}ឥតគិតថ្លៃពីការមើល Ads (+{adRewardPerClick} {coinLabel}/ដង)
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   onClose();
                   onOpenInvite();
                 }}
-                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-sm font-bold transition-colors"
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs sm:text-sm font-bold transition-colors"
               >
                 <UserPlus className="w-4 h-4" />
-                ណែនាំមិត្តភក្តិដើម្បីរកកាក់មាស (+{rewardPerFriend} {coinLabel}/ម្នាក់)
+                ណែនាំមិត្តភក្តិដើម្បីរក{coinLabel} (+{rewardPerFriend} {coinLabel}/ម្នាក់)
               </button>
               <button
                 type="button"
@@ -182,7 +215,7 @@ export const CoinUnlockModal: React.FC<CoinUnlockModalProps> = ({
                   onClose();
                   onOpenVip();
                 }}
-                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-xs font-bold transition-colors"
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-xs font-bold transition-colors"
               >
                 <Crown className="w-4 h-4" />
                 ឬ ទិញ VIP ដើម្បីមើលរឿងទាំងអស់ដោយឥតគិតកាក់

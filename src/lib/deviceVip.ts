@@ -7,6 +7,8 @@ const LAST_SEEN_ANNOUNCEMENT_KEY = 'cinestream_last_seen_announcement_v1';
 const THEME_KEY = 'cinestream_theme_v1';
 const WALLET_CODE_KEY = 'cinestream_wallet_code_v1';
 const REFERRAL_CLAIMED_KEY = 'cinestream_referral_claimed_v1';
+const PENDING_TOPUP_REQUEST_KEY = 'cinestream_pending_topup_request_v1';
+const LAST_AD_REWARD_MS_KEY = 'cinestream_last_ad_reward_ms_v1';
 
 function randomAlphanumeric(length: number, alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'): string {
   const bytes = new Uint8Array(length);
@@ -132,6 +134,42 @@ export function savePendingVipRequestId(requestId: string | null): void {
     } else {
       localStorage.setItem(PENDING_REQUEST_KEY, requestId);
     }
+  } catch {
+    // ignore
+  }
+}
+
+export function getPendingTopUpRequestId(): string | null {
+  try {
+    return localStorage.getItem(PENDING_TOPUP_REQUEST_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function savePendingTopUpRequestId(requestId: string | null): void {
+  try {
+    if (!requestId) {
+      localStorage.removeItem(PENDING_TOPUP_REQUEST_KEY);
+    } else {
+      localStorage.setItem(PENDING_TOPUP_REQUEST_KEY, requestId);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getLastAdRewardMs(): number {
+  try {
+    return Number(localStorage.getItem(LAST_AD_REWARD_MS_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setLastAdRewardMs(ms: number): void {
+  try {
+    localStorage.setItem(LAST_AD_REWARD_MS_KEY, String(ms));
   } catch {
     // ignore
   }

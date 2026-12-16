@@ -37,6 +37,16 @@
         "referralWelcomeCoins": { "type": "number" },
         "coinLabel": { "type": "string", "maxLength": 40 },
         "coinDiscountEvent": { "type": "object" },
+        "coinTopUpEnabled": { "type": "boolean" },
+        "coinTopUpCurrency": { "type": "string", "maxLength": 12 },
+        "coinTopUpPackages": { "type": "array" },
+        "coinTopUpCustomRatePerUnit": { "type": "number" },
+        "coinTopUpMinCustomCoins": { "type": "number" },
+        "adRewardEnabled": { "type": "boolean" },
+        "adRewardCoinsPerClick": { "type": "number" },
+        "adRewardDailyLimit": { "type": "number" },
+        "adRewardCooldownSeconds": { "type": "number" },
+        "adRewardMinViewSeconds": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -177,6 +187,45 @@
         "updatedAt"
       ]
     },
+    "DistroKidPromoCard": {
+      "title": "DistroKidPromoCard",
+      "description": "DistroKid music release promo card with full ad-like size, placement, schedule, animation, and streaming links.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 160 },
+        "artistName": { "type": "string", "maxLength": 120 },
+        "badgeText": { "type": "string", "maxLength": 40 },
+        "ctaText": { "type": "string", "maxLength": 60 },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
+        "aspectRatio": { "type": "string", "enum": ["9:16", "1:1", "4:5", "full_width", "custom"] },
+        "customWidth": { "type": "number" },
+        "customHeight": { "type": "number" },
+        "primaryUrl": { "type": "string", "maxLength": 1000 },
+        "spotifyUrl": { "type": "string", "maxLength": 1000 },
+        "appleMusicUrl": { "type": "string", "maxLength": 1000 },
+        "youtubeUrl": { "type": "string", "maxLength": 1000 },
+        "placement": { "type": "string", "enum": ["feed_showcase", "top_banner", "in_feed", "sticky_bottom", "popup", "pre_link", "all"] },
+        "inFeedInterval": { "type": "number" },
+        "cssAnimation": { "type": "string", "enum": ["none", "subtle_pulse", "float", "shimmer"] },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "endDate": { "type": "string", "maxLength": 40 },
+        "isActive": { "type": "boolean" },
+        "clicks": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "imageUrl",
+        "aspectRatio",
+        "primaryUrl",
+        "placement",
+        "isActive",
+        "clicks",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "Announcement": {
       "title": "Announcement",
       "description": "Real-time user notification bell items for new movies, episodes, and admin channel announcements.",
@@ -283,6 +332,8 @@
         "totalSpent": { "type": "number" },
         "referralCount": { "type": "number" },
         "referredByCode": { "type": "string", "maxLength": 40 },
+        "adRewardDateKey": { "type": "string", "maxLength": 20 },
+        "adRewardDailyCount": { "type": "number" },
         "unlockedItems": { "type": "array" },
         "recentTransactions": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -321,6 +372,40 @@
         "welcomeCoins",
         "createdAt"
       ]
+    },
+    "CoinTopUpRequest": {
+      "title": "CoinTopUpRequest",
+      "description": "Zero-login KHQR payment receipt submission for Gold Coin Top-Up awaiting Admin approval.",
+      "type": "object",
+      "properties": {
+        "walletCode": { "type": "string", "maxLength": 40, "pattern": "^[A-Z0-9\\-]+$" },
+        "deviceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "packageId": { "type": "string", "maxLength": 64 },
+        "packageLabel": { "type": "string", "maxLength": 120 },
+        "coins": { "type": "number" },
+        "bonusCoins": { "type": "number" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 12 },
+        "receiptImage": { "type": "string", "maxLength": 450000 },
+        "note": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "walletCode",
+        "deviceId",
+        "packageLabel",
+        "coins",
+        "bonusCoins",
+        "amount",
+        "currency",
+        "receiptImage",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -343,6 +428,10 @@
     "/promo_videos/{promoId}": {
       "schema": { "$ref": "#/entities/PromoVideo" },
       "description": "Unlimited promotional video links and embeds."
+    },
+    "/distrokid_cards/{cardId}": {
+      "schema": { "$ref": "#/entities/DistroKidPromoCard" },
+      "description": "Unlimited DistroKid music release promo cards (1080x1920 9:16, 1:1, 4:5) with streaming links."
     },
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/Announcement" },
@@ -371,6 +460,10 @@
     "/referrals/{referredDeviceId}": {
       "schema": { "$ref": "#/entities/ReferralRecord" },
       "description": "One-time referral claim records preventing duplicate friend invite rewards."
+    },
+    "/coin_topup_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/CoinTopUpRequest" },
+      "description": "Zero-login KHQR Gold Coin Top-Up receipt requests pending Admin approval."
     }
   }
 }

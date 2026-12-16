@@ -17,9 +17,11 @@ import {
 } from 'lucide-react';
 import { sanitizeExternalUrl } from '../lib/imageUtils';
 import { AdBannerCard, isItemScheduledNow, PromoVideoCard, SponsorBannerCard } from './AdCreativeSlot';
+import { DistroKidPromoCardView } from './DistroKidPromoCards';
 import type {
   AdItem,
   ChannelSettings,
+  DistroKidPromoCard,
   PromoVideoItem,
   SponsorItem,
   WatchTarget,
@@ -31,11 +33,13 @@ interface PreLinkAdModalProps {
   ads: AdItem[];
   sponsors: SponsorItem[];
   promoVideos: PromoVideoItem[];
+  distroKidCards?: DistroKidPromoCard[];
   onClose: () => void;
   onOpenVip: () => void;
   onClickAd: (ad: AdItem) => void;
   onClickSponsor: (sponsor: SponsorItem) => void;
   onClickPromo: (promo: PromoVideoItem) => void;
+  onClickDistroKidCard?: (card: DistroKidPromoCard) => void;
 }
 
 const SCROLL_ACTIVE_WINDOW_MS = 3200;
@@ -144,11 +148,13 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
   ads,
   sponsors,
   promoVideos,
+  distroKidCards = [],
   onClose,
   onOpenVip,
   onClickAd,
   onClickSponsor,
   onClickPromo,
+  onClickDistroKidCard,
 }) => {
   const durations = useMemo(() => computePreLinkStepDurations(settings), [settings]);
   const hasStep2 = durations.step2Enabled && durations.step2Seconds > 0;
@@ -192,6 +198,17 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
     if (eligible.length === 0) return null;
     return eligible[Math.floor(Math.random() * eligible.length)];
   }, [promoVideos, target?.movieId, target?.episodeTitle]);
+
+  const preLinkDistroKid = useMemo(() => {
+    const eligible = distroKidCards.filter(
+      (c) =>
+        c.isActive &&
+        (c.placement === 'pre_link' || c.placement === 'all') &&
+        isItemScheduledNow(c.startDate, c.endDate)
+    );
+    if (eligible.length === 0) return null;
+    return eligible[Math.floor(Math.random() * eligible.length)];
+  }, [distroKidCards, target?.movieId, target?.episodeTitle]);
 
   // All active showcase ads & sponsors for scrollable Step 2 experience
   const showcaseAds = useMemo(
@@ -646,7 +663,15 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
               <PromoVideoCard promo={preLinkPromo} onClickPromo={onClickPromo} />
             )}
 
-            {!preLinkAd && !preLinkSponsor && !preLinkPromo && (
+            {preLinkDistroKid && (
+              <DistroKidPromoCardView
+                card={preLinkDistroKid}
+                onClickCard={(card) => onClickDistroKidCard?.(card)}
+                variant="spotlight"
+              />
+            )}
+
+            {!preLinkAd && !preLinkSponsor && !preLinkPromo && !preLinkDistroKid && (
               <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] p-6 text-center space-y-2">
                 <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   {settings.channelName}

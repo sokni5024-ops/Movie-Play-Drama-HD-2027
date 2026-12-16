@@ -2,6 +2,8 @@ import type {
   AdItem,
   AnnouncementItem,
   ChannelSettings,
+  CoinTopUpPackage,
+  DistroKidPromoCard,
   Movie,
   PromoVideoItem,
   SponsorItem,
@@ -14,6 +16,7 @@ export const ASSET_IMAGES = {
   skylineHeist: '/src/assets/images/poster_skyline_heist_1797343451280.jpg',
   monsoonLetters: '/src/assets/images/poster_monsoon_letters_1797343440324.jpg',
   sponsorAudio: '/src/assets/images/sponsor_banner_cinema_1797343439025.jpg',
+  distroKidPromoSample: '/assets/aistudio/promo_card__1__cb8dfa32.jpg',
 } as const;
 
 export const DEFAULT_COIN_DISCOUNT_EVENT = {
@@ -34,6 +37,41 @@ export const DEFAULT_COIN_DISCOUNT_EVENT = {
   recommendedMinPercent: 20,
   recommendedMaxPercent: 50,
 };
+
+export const RECOMMENDED_COIN_TOPUP_PACKAGES: CoinTopUpPackage[] = [
+  {
+    id: 'pack_starter',
+    label: 'កញ្ចប់ចាប់ផ្តើម (Starter)',
+    coins: 50,
+    bonusCoins: 0,
+    price: 1,
+    isRecommended: false,
+  },
+  {
+    id: 'pack_popular',
+    label: 'កញ្ចប់ពេញនិយម (Popular)',
+    coins: 150,
+    bonusCoins: 20,
+    price: 3,
+    isRecommended: true,
+  },
+  {
+    id: 'pack_pro',
+    label: 'កញ្ចប់សន្សំសំចៃ (Super Value)',
+    coins: 300,
+    bonusCoins: 60,
+    price: 5,
+    isRecommended: false,
+  },
+  {
+    id: 'pack_mega',
+    label: 'កញ្ចប់ធំពិសេស (Mega Pack)',
+    coins: 700,
+    bonusCoins: 150,
+    price: 10,
+    isRecommended: false,
+  },
+];
 
 export const DEFAULT_CHANNEL_SETTINGS: ChannelSettings = {
   channelName: 'Movie Play Drama HD',
@@ -70,6 +108,16 @@ export const DEFAULT_CHANNEL_SETTINGS: ChannelSettings = {
   referralWelcomeCoins: 0,
   coinLabel: 'កាក់មាស',
   coinDiscountEvent: DEFAULT_COIN_DISCOUNT_EVENT,
+  coinTopUpEnabled: true,
+  coinTopUpCurrency: 'USD',
+  coinTopUpPackages: RECOMMENDED_COIN_TOPUP_PACKAGES,
+  coinTopUpCustomRatePerUnit: 50,
+  coinTopUpMinCustomCoins: 25,
+  adRewardEnabled: true,
+  adRewardCoinsPerClick: 2,
+  adRewardDailyLimit: 10,
+  adRewardCooldownSeconds: 15,
+  adRewardMinViewSeconds: 5,
 };
 
 export const STARTER_MOVIES: Array<Omit<Movie, 'createdAt' | 'updatedAt'>> = [
@@ -291,6 +339,31 @@ export const STARTER_PROMO_VIDEOS: Array<Omit<PromoVideoItem, 'createdAt' | 'upd
     embedUrl: 'https://www.youtube.com/embed/aqz-KE-bpKQ',
     thumbnailUrl: ASSET_IMAGES.skylineHeist,
     placement: 'both',
+    isActive: true,
+    clicks: 0,
+  },
+];
+
+export const STARTER_DISTROKID_CARDS: Array<Omit<DistroKidPromoCard, 'createdAt' | 'updatedAt'>> = [
+  {
+    id: 'dk_promo_featured_1',
+    title: 'New Release — Listen Now on All Platforms',
+    artistName: 'DistroKid Release',
+    badgeText: 'NEW RELEASE',
+    ctaText: 'Listen Now / DistroKid Link',
+    imageUrl: ASSET_IMAGES.distroKidPromoSample,
+    aspectRatio: '9:16',
+    customWidth: 0,
+    customHeight: 0,
+    primaryUrl: 'https://distrokid.com/hyperfollow/',
+    spotifyUrl: 'https://open.spotify.com/',
+    appleMusicUrl: 'https://music.apple.com/',
+    youtubeUrl: 'https://www.youtube.com/',
+    placement: 'all',
+    inFeedInterval: 3,
+    cssAnimation: 'shimmer',
+    startDate: '',
+    endDate: '',
     isActive: true,
     clicks: 0,
   },

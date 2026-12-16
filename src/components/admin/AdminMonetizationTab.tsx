@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownUp,
   CheckCircle2,
+  Disc3,
   Edit3,
   Globe,
   Plus,
@@ -12,14 +13,18 @@ import {
 } from 'lucide-react';
 import {
   deleteAd,
+  deleteDistroKidCard,
   deletePromoVideo,
   deleteSponsor,
   saveChannelSettings,
   upsertAd,
+  upsertDistroKidCard,
   upsertPromoVideo,
   upsertSponsor,
 } from '../../lib/firestoreService';
 import { normalizeEmbedUrl } from '../../lib/imageUtils';
+import { ASSET_IMAGES, STARTER_DISTROKID_CARDS } from '../../lib/seedData';
+import { DISTROKID_SIZE_INFO, DistroKidPromoCardView } from '../DistroKidPromoCards';
 import { computePreLinkStepDurations, formatCountdownLabel } from '../PreLinkAdModal';
 import { ImageSourceInput } from '../ImageSourceInput';
 import type {
@@ -28,6 +33,9 @@ import type {
   AdPlacement,
   AdSizePreset,
   ChannelSettings,
+  DistroKidCardAspectRatio,
+  DistroKidCardPlacement,
+  DistroKidPromoCard,
   PreLinkTimerSplitMode,
   PromoPlacement,
   PromoVideoItem,
@@ -40,6 +48,7 @@ interface AdminMonetizationTabProps {
   ads: AdItem[];
   sponsors: SponsorItem[];
   promoVideos: PromoVideoItem[];
+  distroKidCards: DistroKidPromoCard[];
 }
 
 const TIMER_QUICK_PRESETS = [
@@ -56,8 +65,9 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
   ads,
   sponsors,
   promoVideos,
+  distroKidCards,
 }) => {
-  const [subTab, setSubTab] = useState<'ads' | 'sponsors' | 'promos'>('ads');
+  const [subTab, setSubTab] = useState<'ads' | 'sponsors' | 'promos' | 'distrokid'>('ads');
   const [countdown, setCountdown] = useState(settings.preLinkCountdownSeconds ?? 10);
   const [autoRedirect, setAutoRedirect] = useState(Boolean(settings.autoRedirectAfterCountdown));
   const [step2Enabled, setStep2Enabled] = useState(settings.preLinkStep2Enabled !== false);
@@ -103,6 +113,10 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
   // Promo Video Form
   const [promoForm, setPromoForm] = useState<Omit<PromoVideoItem, 'createdAt' | 'updatedAt'> | null>(null);
   const [promoIsNew, setPromoIsNew] = useState(true);
+
+  // DistroKid Promo Card Form
+  const [dkForm, setDkForm] = useState<Omit<DistroKidPromoCard, 'createdAt' | 'updatedAt'> | null>(null);
+  const [dkIsNew, setDkIsNew] = useState(true);
 
   const [savingItem, setSavingItem] = useState(false);
 
@@ -166,6 +180,20 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
         promoIsNew
       );
       setPromoForm(null);
+    } finally {
+      setSavingItem(false);
+    }
+  };
+
+  const handleSaveDistroKid = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dkForm || !dkForm.title.trim() || !dkForm.imageUrl.trim() || !dkForm.primaryUrl.trim()) {
+      return;
+    }
+    setSavingItem(true);
+    try {
+      await upsertDistroKidCard(dkForm, dkIsNew);
+      setDkForm(null);
     } finally {
       setSavingItem(false);
     }
@@ -392,12 +420,13 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
 
       {/* Sub-Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10">
           {(
             [
               { id: 'ads', label: `Unlimited Ads (${ads.length})` },
               { id: 'sponsors', label: `Sponsors (${sponsors.length})` },
               { id: 'promos', label: `Promo Videos (${promoVideos.length})` },
+              { id: 'distrokid', label: `DistroKid Cards (${distroKidCards.length})` },
             ] as const
           ).map((tab) => (
             <button
@@ -406,7 +435,9 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
               onClick={() => setSubTab(tab.id)}
               className={`px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
                 subTab === tab.id
-                  ? 'bg-[#0088CC] text-white'
+                  ? tab.id === 'distrokid'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-[#0088CC] text-white'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -454,7 +485,7 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                 isActive: true,
                 clicks: 0,
               });
-            } else {
+            } else if (subTab === 'promos') {
               setPromoIsNew(true);
               setPromoForm({
                 id: '',
@@ -467,12 +498,47 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                 isActive: true,
                 clicks: 0,
               });
+            } else {
+              setDkIsNew(true);
+              setDkForm({
+                id: '',
+                title: '',
+                artistName: '',
+                badgeText: 'NEW RELEASE',
+                ctaText: 'Listen Now / DistroKid Link',
+                imageUrl: ASSET_IMAGES.distroKidPromoSample,
+                aspectRatio: '9:16',
+                customWidth: 0,
+                customHeight: 0,
+                primaryUrl: 'https://distrokid.com/hyperfollow/',
+                spotifyUrl: '',
+                appleMusicUrl: '',
+                youtubeUrl: '',
+                placement: 'all',
+                inFeedInterval: 4,
+                cssAnimation: 'none',
+                startDate: '',
+                endDate: '',
+                isActive: true,
+                clicks: 0,
+              });
             }
           }}
-          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-semibold whitespace-nowrap min-h-[42px]"
+          className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-white text-xs font-semibold whitespace-nowrap min-h-[42px] ${
+            subTab === 'distrokid'
+              ? 'bg-emerald-600 hover:bg-emerald-500'
+              : 'bg-[#0088CC] hover:bg-[#0077B3]'
+          }`}
         >
           <Plus className="w-4 h-4" />
-          Add {subTab === 'ads' ? 'Ad' : subTab === 'sponsors' ? 'Sponsor' : 'Promo Video'}
+          Add{' '}
+          {subTab === 'ads'
+            ? 'Ad'
+            : subTab === 'sponsors'
+            ? 'Sponsor'
+            : subTab === 'promos'
+            ? 'Promo Video'
+            : 'DistroKid Card'}
         </button>
       </div>
 
@@ -941,6 +1007,338 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                     <button
                       type="button"
                       onClick={() => void deletePromoVideo(pr.id)}
+                      className="p-2 rounded-lg border border-slate-200 dark:border-white/10 text-rose-500"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== DISTROKID PROMO CARDS TAB ==================== */}
+      {subTab === 'distrokid' && (
+        <div className="space-y-4">
+          {/* Standard Size Info Callout */}
+          <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                <Disc3 className="w-5 h-5" />
+              </div>
+              <div className="text-xs text-slate-700 dark:text-slate-200 space-y-0.5">
+                <div className="font-bold text-slate-900 dark:text-white">
+                  Promo Cards for DistroKid · ទំហំរូបភាពស្តង់ដារ: 1080 × 1920 px (9:16 បញ្ឈរ)
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  រូបភាព DistroKid Promo Card របស់អ្នកមានទំហំ <strong>1080 × 1920 px (9:16)</strong> — ប្រព័ន្ធបង្ហាញពេញទំហំដើមដោយមិនកាត់អក្សរ NEW RELEASE / Spotify / Apple Music / YouTube ឡើយ!
+                </p>
+              </div>
+            </div>
+            {distroKidCards.length === 0 && !dkForm && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDkIsNew(true);
+                  setDkForm({ ...STARTER_DISTROKID_CARDS[0], id: '' });
+                }}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap shrink-0"
+              >
+                កែសម្រួល Link កាតដំបូង
+              </button>
+            )}
+          </div>
+
+          {dkForm && (
+            <form
+              onSubmit={handleSaveDistroKid}
+              className="rounded-2xl border border-emerald-500/40 bg-white dark:bg-[#17212B] p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  {dkIsNew ? 'បន្ថែម DistroKid Promo Card ថ្មី' : 'កែសម្រួល DistroKid Promo Card'}
+                </h3>
+                <button type="button" onClick={() => setDkForm(null)}>
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={dkForm.title}
+                  onChange={(e) => setDkForm({ ...dkForm, title: e.target.value })}
+                  placeholder="ចំណងជើងបទចម្រៀង / Release Title *"
+                  className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                />
+                <input
+                  type="text"
+                  value={dkForm.artistName || ''}
+                  onChange={(e) => setDkForm({ ...dkForm, artistName: e.target.value })}
+                  placeholder="ឈ្មោះសិល្បករ / Artist Name"
+                  className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                />
+                <input
+                  type="text"
+                  value={dkForm.badgeText || ''}
+                  onChange={(e) => setDkForm({ ...dkForm, badgeText: e.target.value })}
+                  placeholder="ស្លាកខាងលើ (ឧ. NEW RELEASE / OUT NOW)"
+                  className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                />
+                <input
+                  type="text"
+                  value={dkForm.ctaText || ''}
+                  onChange={(e) => setDkForm({ ...dkForm, ctaText: e.target.value })}
+                  placeholder="អក្សរប៊ូតុង CTA (ឧ. Listen Now / ស្តាប់ឥឡូវ)"
+                  className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                />
+                <select
+                  value={dkForm.aspectRatio}
+                  onChange={(e) =>
+                    setDkForm({ ...dkForm, aspectRatio: e.target.value as DistroKidCardAspectRatio })
+                  }
+                  className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                >
+                  {(Object.keys(DISTROKID_SIZE_INFO) as DistroKidCardAspectRatio[]).map((ratio) => (
+                    <option key={ratio} value={ratio}>
+                      {ratio} — {DISTROKID_SIZE_INFO[ratio].pixels} ({DISTROKID_SIZE_INFO[ratio].label})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={dkForm.placement}
+                  onChange={(e) =>
+                    setDkForm({ ...dkForm, placement: e.target.value as DistroKidCardPlacement })
+                  }
+                  className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                >
+                  <option value="all">Placement: ទំព័រដើម Showcase &amp; Pre-Link (All)</option>
+                  <option value="feed_showcase">Placement: ទំព័រដើម Showcase</option>
+                  <option value="top_banner">Placement: ផ្នែកខាងលើ Top Banner</option>
+                  <option value="in_feed">Placement: ចន្លោះរឿង (In-Feed every N posts)</option>
+                  <option value="sticky_bottom">Placement: ជាប់បាតអេក្រង់ (Sticky Bottom)</option>
+                  <option value="popup">Placement: លោតលើអេក្រង់ (Popup Modal)</option>
+                  <option value="pre_link">Placement: ក្នុងផ្ទាំង Pre-Link Ads តែប៉ុណ្ណោះ</option>
+                </select>
+                <select
+                  value={dkForm.cssAnimation || 'none'}
+                  onChange={(e) =>
+                    setDkForm({ ...dkForm, cssAnimation: e.target.value as AdCssAnimation })
+                  }
+                  className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                >
+                  <option value="none">Animation: គ្មាន (None)</option>
+                  <option value="subtle_pulse">Animation: លោតតិចៗ (Subtle Pulse)</option>
+                  <option value="float">Animation: អណ្តែតទន់ភ្លន់ (Gentle Float)</option>
+                  <option value="shimmer">Animation: ពន្លឺរត់កាត់ (Shimmer Sweep)</option>
+                </select>
+                <input
+                  type="url"
+                  required
+                  value={dkForm.primaryUrl}
+                  onChange={(e) => setDkForm({ ...dkForm, primaryUrl: e.target.value })}
+                  placeholder="Link ចម្បង (DistroKid HyperFollow / Smart Link) *"
+                  className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                />
+              </div>
+
+              {/* Custom Dimensions (when aspectRatio === 'custom') */}
+              {dkForm.aspectRatio === 'custom' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="text-xs space-y-1">
+                    <span className="text-slate-500">ទទឹង Custom Width (px)</span>
+                    <input
+                      type="number"
+                      min={120}
+                      max={2400}
+                      value={dkForm.customWidth || 1080}
+                      onChange={(e) => setDkForm({ ...dkForm, customWidth: Number(e.target.value) })}
+                      placeholder="1080"
+                      className="w-full px-3.5 py-2 text-sm font-mono rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                    />
+                  </label>
+                  <label className="text-xs space-y-1">
+                    <span className="text-slate-500">កម្ពស់ Custom Height (px)</span>
+                    <input
+                      type="number"
+                      min={120}
+                      max={2400}
+                      value={dkForm.customHeight || 1920}
+                      onChange={(e) => setDkForm({ ...dkForm, customHeight: Number(e.target.value) })}
+                      placeholder="1920"
+                      className="w-full px-3.5 py-2 text-sm font-mono rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {/* Interval + Schedule Start / End Dates (same as Ads) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {dkForm.placement === 'in_feed' && (
+                  <label className="text-xs space-y-1">
+                    <span className="text-slate-500">បង្ហាញរៀងរាល់ N រឿង (Show every N posts)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={dkForm.inFeedInterval || 4}
+                      onChange={(e) =>
+                        setDkForm({
+                          ...dkForm,
+                          inFeedInterval: Math.max(1, Math.min(30, Number(e.target.value) || 4)),
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                    />
+                  </label>
+                )}
+                <label className="text-xs space-y-1">
+                  <span className="text-slate-500">ថ្ងៃចាប់ផ្តើមបង្ហាញ (Schedule Start)</span>
+                  <input
+                    type="date"
+                    value={dkForm.startDate || ''}
+                    onChange={(e) => setDkForm({ ...dkForm, startDate: e.target.value })}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                  />
+                </label>
+                <label className="text-xs space-y-1">
+                  <span className="text-slate-500">ថ្ងៃបញ្ចប់ការបង្ហាញ (Schedule End)</span>
+                  <input
+                    type="date"
+                    value={dkForm.endDate || ''}
+                    onChange={(e) => setDkForm({ ...dkForm, endDate: e.target.value })}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                  />
+                </label>
+              </div>
+
+              {/* Optional Direct Streaming Links */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input
+                  type="url"
+                  value={dkForm.spotifyUrl || ''}
+                  onChange={(e) => setDkForm({ ...dkForm, spotifyUrl: e.target.value })}
+                  placeholder="Spotify Link (ជម្រើសបន្ថែម)"
+                  className="px-3.5 py-2.5 text-xs rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                />
+                <input
+                  type="url"
+                  value={dkForm.appleMusicUrl || ''}
+                  onChange={(e) => setDkForm({ ...dkForm, appleMusicUrl: e.target.value })}
+                  placeholder="Apple Music Link (ជម្រើសបន្ថែម)"
+                  className="px-3.5 py-2.5 text-xs rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                />
+                <input
+                  type="url"
+                  value={dkForm.youtubeUrl || ''}
+                  onChange={(e) => setDkForm({ ...dkForm, youtubeUrl: e.target.value })}
+                  placeholder="YouTube Link (ជម្រើសបន្ថែម)"
+                  className="px-3.5 py-2.5 text-xs rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                />
+              </div>
+
+              <ImageSourceInput
+                label="រូបភាព DistroKid Promo Card (ណែនាំ 1080 × 1920 px · 9:16)"
+                value={dkForm.imageUrl}
+                onChange={(val) => setDkForm({ ...dkForm, imageUrl: val })}
+                maxWidth={720}
+                maxHeight={1280}
+                helperText="អាច Upload រូបពី DistroKid Promo Cards ផ្ទាល់ ឬដាក់ Direct Image URL (រក្សាខ្នាត 9:16 ស្វ័យប្រវត្តិ)។"
+              />
+
+              {/* Live Preview */}
+              {dkForm.imageUrl && (
+                <div className="pt-2">
+                  <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
+                    មើលគំរូជាក់ស្តែង (Live Preview):
+                  </div>
+                  <DistroKidPromoCardView
+                    card={{ ...dkForm, id: dkForm.id || 'preview', clicks: dkForm.clicks || 0 }}
+                    onClickCard={() => {}}
+                    variant="spotlight"
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-between pt-1">
+                <label className="inline-flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={dkForm.isActive}
+                    onChange={(e) => setDkForm({ ...dkForm, isActive: e.target.checked })}
+                  />
+                  <span>Active (បង្ហាញលើ Website)</span>
+                </label>
+                <button
+                  type="submit"
+                  disabled={savingItem}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold"
+                >
+                  {savingItem ? 'កំពុងរក្សាទុក...' : 'រក្សាទុក DistroKid Card'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] divide-y divide-slate-200 dark:divide-white/10">
+            {distroKidCards.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500 space-y-2">
+                <p>មិនទាន់មាន DistroKid Promo Card ផ្ទាល់ខ្លួនក្នុង Database នៅឡើយទេ (កំពុងបង្ហាញកាតគំរូ 1080×1920)។</p>
+                <p className="text-xs">ចុច «Add DistroKid Card» ឬ «កែសម្រួល Link កាតដំបូង» ដើម្បីដាក់ Link HyperFollow / Spotify / Apple Music / YouTube របស់អ្នក។</p>
+              </div>
+            ) : (
+              distroKidCards.map((dk) => (
+                <div key={dk.id} className="p-4 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {dk.imageUrl && (
+                      <img
+                        src={dk.imageUrl}
+                        alt={dk.title}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-16 rounded-lg object-cover border border-slate-200 dark:border-white/10 shrink-0 bg-black"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {dk.title}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                        {dk.aspectRatio === 'custom' && dk.customWidth && dk.customHeight
+                          ? `${dk.customWidth}×${dk.customHeight}`
+                          : `${dk.aspectRatio} (${DISTROKID_SIZE_INFO[dk.aspectRatio]?.pixels || '1080×1920'})`}{' '}
+                        · {dk.placement}
+                        {dk.cssAnimation && dk.cssAnimation !== 'none' ? ` · ${dk.cssAnimation}` : ''} ·{' '}
+                        {dk.clicks.toLocaleString()} clicks ·{' '}
+                        <span className={dk.isActive ? 'text-emerald-500' : 'text-slate-400'}>
+                          {dk.isActive ? 'Active' : 'Paused'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void upsertDistroKidCard({ ...dk, isActive: !dk.isActive }, false)}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 text-xs font-medium"
+                    >
+                      {dk.isActive ? 'Pause' : 'Activate'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDkIsNew(false);
+                        setDkForm({ ...dk });
+                      }}
+                      className="p-2 rounded-lg border border-slate-200 dark:border-white/10"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteDistroKidCard(dk.id)}
                       className="p-2 rounded-lg border border-slate-200 dark:border-white/10 text-rose-500"
                     >
                       <Trash2 className="w-4 h-4" />

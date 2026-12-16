@@ -1,71 +1,283 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
   Check,
+  CheckCircle2,
+  Clock,
   Coins,
   Copy,
+  CreditCard,
+  Disc3,
+  ExternalLink,
   Film,
   Gift,
   History,
   KeyRound,
+  Megaphone,
+  Play,
+  QrCode,
   Share2,
+  ShieldCheck,
+  Sparkles,
+  Star,
+  Timer,
   UserPlus,
   Wallet,
   X,
 } from 'lucide-react';
-import { lookupWalletByCode } from '../lib/firestoreService';
-import { saveWalletCode } from '../lib/deviceVip';
+import {
+  claimAdRewardCoins,
+  ensureUserWalletAndClaimReferral,
+  lookupWalletByCode,
+  submitCoinTopUpRequest,
+} from '../lib/firestoreService';
+import {
+  getLastAdRewardMs,
+  savePendingTopUpRequestId,
+  saveWalletCode,
+  setLastAdRewardMs,
+} from '../lib/deviceVip';
+import { sanitizeExternalUrl, sanitizeImageSrc } from '../lib/imageUtils';
+import { getTodayDateKey } from '../lib/quotaGuard';
+import { RECOMMENDED_COIN_TOPUP_PACKAGES } from '../lib/seedData';
+import { isItemScheduledNow } from './AdCreativeSlot';
+import { ImageSourceInput } from './ImageSourceInput';
 import { SocialInviteShareBar } from './SocialInviteShareBar';
-import type { ChannelSettings, Movie, UserWallet } from '../types/models';
+import type {
+  AdItem,
+  ChannelSettings,
+  CoinTopUpPackage,
+  CoinTopUpRequestItem,
+  DistroKidPromoCard,
+  Movie,
+  PromoVideoItem,
+  SponsorItem,
+  UserWallet,
+} from '../types/models';
 
-export type WalletModalTab = 'invite' | 'report' | 'restore';
+export type WalletModalTab = 'topup' | 'earn_ads' | 'invite' | 'report' | 'restore';
+
+interface AdMissionItem {
+  id: string;
+  kind: 'ad' | 'sponsor' | 'promo' | 'distrokid';
+  badge: string;
+  title: string;
+  subtitle: string;
+  url: string;
+  imageUrl?: string;
+  raw: AdItem | SponsorItem | PromoVideoItem | DistroKidPromoCard;
+}
 
 interface CoinWalletModalProps {
   isOpen: boolean;
   initialTab?: WalletModalTab;
   onClose: () => void;
   settings: ChannelSettings;
+  deviceId: string;
   walletCode: string;
   wallet: UserWallet | null;
   movies: Movie[];
+  ads: AdItem[];
+  sponsors: SponsorItem[];
+  promoVideos: PromoVideoItem[];
+  distroKidCards: DistroKidPromoCard[];
+  pendingTopUpRequest: CoinTopUpRequestItem | null;
+  onPendingTopUpRequestIdChange: (id: string | null) => void;
+  onWalletUpdated: (nextWallet: UserWallet) => void;
   onWalletCodeChange: (nextCode: string, restoredWallet: UserWallet) => void;
   onSelectMovieId: (movieId: string) => void;
+  onClickAd: (ad: AdItem) => void;
+  onClickSponsor: (sponsor: SponsorItem) => void;
+  onClickPromo: (promo: PromoVideoItem) => void;
+  onClickDistroKidCard: (card: DistroKidPromoCard) => void;
 }
 
 export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
   isOpen,
-  initialTab = 'invite',
+  initialTab = 'topup',
   onClose,
   settings,
+  deviceId,
   walletCode,
   wallet,
   movies,
+  ads,
+  sponsors,
+  promoVideos,
+  distroKidCards,
+  pendingTopUpRequest,
+  onPendingTopUpRequestIdChange,
+  onWalletUpdated,
   onWalletCodeChange,
   onSelectMovieId,
+  onClickAd,
+  onClickSponsor,
+  onClickPromo,
+  onClickDistroKidCard,
 }) => {
   const [tab, setTab] = useState<WalletModalTab>(initialTab);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  // Restore wallet state
   const [restoreInput, setRestoreInput] = useState('');
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreSuccess, setRestoreSuccess] = useState<string | null>(null);
 
-  React.useEffect(() => {
-    if (isOpen) {
-      setTab(initialTab);
-      setRestoreError(null);
-      setRestoreSuccess(null);
-    }
-  }, [isOpen, initialTab]);
+  // Top-Up KHQR state
+  const [topUpMode, setTopUpMode] = useState<'package' | 'custom'>('package');
+  const [selectedPackId, setSelectedPackId] = useState<string>('');
+  const [customCoins, setCustomCoins] = useState<number>(100);
+  const [receiptImage, setReceiptImage] = useState('');
+  const [topUpNote, setTopUpNote] = useState('');
+  const [submittingTopUp, setSubmittingTopUp] = useState(false);
+  const [topUpError, setTopUpError] = useState<string | null>(null);
+  const [topUpSubmittedMsg, setTopUpSubmittedMsg] = useState<string | null>(null);
 
-  if (!isOpen) return null;
+  // Earn Coins from Ads state
+  const [activeMissionId, setActiveMissionId] = useState<string | null>(null);
+  const [missionWaitLeft, setMissionWaitLeft] = useState<number>(0);
+  const [claimingMissionId, setClaimingMissionId] = useState<string | null>(null);
+  const [adRewardFeedback, setAdRewardFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [clockMs, setClockMs] = useState(() => Date.now());
 
   const coinLabel = settings.coinLabel || 'កាក់មាស';
   const referralEnabled = settings.referralEnabled !== false;
   const rewardCoins = Math.max(0, Number(settings.referralRewardCoins ?? 10) || 0);
   const welcomeCoins = Math.max(0, Number(settings.referralWelcomeCoins ?? 0) || 0);
+
+  // Top-Up settings
+  const topUpEnabled = settings.coinTopUpEnabled !== false;
+  const topUpCurrency = settings.coinTopUpCurrency || settings.monthlyVipCurrency || 'USD';
+  const customRate = Math.max(1, Number(settings.coinTopUpCustomRatePerUnit ?? 50) || 50);
+  const minCustomCoins = Math.max(1, Number(settings.coinTopUpMinCustomCoins ?? 20) || 20);
+  const packages: CoinTopUpPackage[] = useMemo(() => {
+    const raw = Array.isArray(settings.coinTopUpPackages) && settings.coinTopUpPackages.length > 0
+      ? settings.coinTopUpPackages
+      : RECOMMENDED_COIN_TOPUP_PACKAGES;
+    return raw.filter((p) => p && p.coins > 0);
+  }, [settings.coinTopUpPackages]);
+
+  // Ad Reward settings
+  const adRewardEnabled = settings.adRewardEnabled !== false;
+  const adRewardPerClick = Math.max(1, Math.floor(Number(settings.adRewardCoinsPerClick ?? 2) || 2));
+  const adRewardDailyLimit = Math.max(1, Math.floor(Number(settings.adRewardDailyLimit ?? 10) || 10));
+  const adRewardCooldownSec = Math.max(0, Math.floor(Number(settings.adRewardCooldownSeconds ?? 15) || 0));
+  const adRewardMinViewSec = Math.max(0, Math.floor(Number(settings.adRewardMinViewSeconds ?? 5) || 0));
+
+  const todayKey = getTodayDateKey();
+  const adRewardTodayCount = wallet?.adRewardDateKey === todayKey ? wallet.adRewardDailyCount || 0 : 0;
+  const dailyLimitReached = adRewardTodayCount >= adRewardDailyLimit;
+
+  const lastClaimMs = getLastAdRewardMs();
+  const cooldownRemainingSec =
+    adRewardCooldownSec > 0 && lastClaimMs > 0
+      ? Math.max(0, Math.ceil((lastClaimMs + adRewardCooldownSec * 1000 - clockMs) / 1000))
+      : 0;
+
+  // Build clickable Ad Missions from all active ads, sponsors, promo videos, and DistroKid cards
+  const adMissions = useMemo<AdMissionItem[]>(() => {
+    const items: AdMissionItem[] = [];
+
+    ads.forEach((ad) => {
+      if (!ad.isActive || !isItemScheduledNow(ad.startDate, ad.endDate)) return;
+      const safeUrl = ad.targetUrl !== '#vip' ? sanitizeExternalUrl(ad.targetUrl) : '';
+      if (!safeUrl) return;
+      items.push({
+        id: `ad_${ad.id}`,
+        kind: 'ad',
+        badge: 'Sponsored Ad',
+        title: ad.title,
+        subtitle: ad.ctaText || 'ចុចមើលផ្ទាំងផ្សព្វផ្សាយ',
+        url: safeUrl,
+        imageUrl: ad.imageUrl,
+        raw: ad,
+      });
+    });
+
+    sponsors.forEach((sp) => {
+      if (!sp.isActive) return;
+      const safeUrl = sanitizeExternalUrl(sp.targetUrl);
+      if (!safeUrl) return;
+      items.push({
+        id: `sp_${sp.id}`,
+        kind: 'sponsor',
+        badge: `${sp.tier.toUpperCase()} Sponsor`,
+        title: sp.name,
+        subtitle: sp.tagline || 'ដៃគូឧបត្ថម្ភផ្លូវការ',
+        url: safeUrl,
+        imageUrl: sp.imageUrl,
+        raw: sp,
+      });
+    });
+
+    promoVideos.forEach((pr) => {
+      if (!pr.isActive) return;
+      const safeUrl = sanitizeExternalUrl(pr.videoUrl);
+      if (!safeUrl) return;
+      items.push({
+        id: `pr_${pr.id}`,
+        kind: 'promo',
+        badge: 'Promo Video',
+        title: pr.title,
+        subtitle: pr.description || 'ទស្សនាវីដេអូផ្សព្វផ្សាយ',
+        url: safeUrl,
+        imageUrl: pr.thumbnailUrl,
+        raw: pr,
+      });
+    });
+
+    distroKidCards.forEach((dk) => {
+      if (!dk.isActive || !isItemScheduledNow(dk.startDate, dk.endDate)) return;
+      const safeUrl =
+        sanitizeExternalUrl(dk.primaryUrl) ||
+        sanitizeExternalUrl(dk.spotifyUrl) ||
+        sanitizeExternalUrl(dk.youtubeUrl);
+      if (!safeUrl) return;
+      items.push({
+        id: `dk_${dk.id}`,
+        kind: 'distrokid',
+        badge: dk.badgeText || 'DISTROKID',
+        title: dk.title,
+        subtitle: dk.artistName || 'DistroKid Promo Card',
+        url: safeUrl,
+        imageUrl: dk.imageUrl,
+        raw: dk,
+      });
+    });
+
+    return items;
+  }, [ads, sponsors, promoVideos, distroKidCards]);
+
+  // Reset modal transient states on open
+  useEffect(() => {
+    if (!isOpen) return;
+    setTab(initialTab);
+    setRestoreError(null);
+    setRestoreSuccess(null);
+    setTopUpError(null);
+    setTopUpSubmittedMsg(null);
+    setAdRewardFeedback(null);
+    setCustomCoins((prev) => Math.max(minCustomCoins, prev));
+    if (packages.length > 0) {
+      const rec = packages.find((p) => p.isRecommended) || packages[0];
+      setSelectedPackId((curr) => (packages.some((p) => p.id === curr) ? curr : rec.id));
+    }
+  }, [isOpen, initialTab, packages, minCustomCoins]);
+
+  // Countdown tick for Ad Mission verification & cooldown
+  useEffect(() => {
+    if (!isOpen || tab !== 'earn_ads') return;
+    const timer = window.setInterval(() => {
+      setClockMs(Date.now());
+      setMissionWaitLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, tab]);
+
+  if (!isOpen) return null;
 
   const balance = wallet?.balance || 0;
   const totalEarned = wallet?.totalEarned || 0;
@@ -76,6 +288,23 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
 
   const shareOrigin = typeof window !== 'undefined' ? window.location.origin : '';
   const inviteLink = `${shareOrigin}/?ref=${walletCode}`;
+
+  const selectedPackage = packages.find((p) => p.id === selectedPackId) || packages[0];
+  const computedCustomAmount = Number(
+    (Math.max(minCustomCoins, Math.floor(Number(customCoins) || minCustomCoins)) / customRate).toFixed(2)
+  );
+  const activeTopUpCoins =
+    topUpMode === 'package' && selectedPackage
+      ? selectedPackage.coins
+      : Math.max(minCustomCoins, Math.floor(Number(customCoins) || minCustomCoins));
+  const activeTopUpBonus = topUpMode === 'package' && selectedPackage ? selectedPackage.bonusCoins || 0 : 0;
+  const activeTopUpAmount =
+    topUpMode === 'package' && selectedPackage ? selectedPackage.price : computedCustomAmount;
+  const activeTopUpLabel =
+    topUpMode === 'package' && selectedPackage
+      ? selectedPackage.label
+      : `Custom ${activeTopUpCoins.toLocaleString()} ${coinLabel}`;
+  const paymentQrSrc = sanitizeImageSrc(settings.paymentQrUrl);
 
   const handleCopyInviteLink = () => {
     void navigator.clipboard.writeText(inviteLink);
@@ -131,6 +360,112 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
     }
   };
 
+  const handleSubmitTopUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!topUpEnabled) return;
+    if (!receiptImage.trim()) {
+      setTopUpError('សូម Upload រូបវិក្កយបត្រផ្ទេរប្រាក់ (KHQR Receipt) ជាមុនសិន។');
+      return;
+    }
+    if (topUpMode === 'custom' && activeTopUpCoins < minCustomCoins) {
+      setTopUpError(`ចំនួនកាក់អប្បបរមាគឺ ${minCustomCoins.toLocaleString()} ${coinLabel}។`);
+      return;
+    }
+    setSubmittingTopUp(true);
+    setTopUpError(null);
+    setTopUpSubmittedMsg(null);
+    try {
+      // Ensure wallet document exists before submitting top-up
+      if (!wallet) {
+        const initRes = await ensureUserWalletAndClaimReferral({
+          walletCode,
+          deviceId,
+          referrerCode: null,
+          settings,
+        });
+        if (initRes.wallet) onWalletUpdated(initRes.wallet);
+      }
+
+      const requestId = await submitCoinTopUpRequest({
+        walletCode,
+        deviceId,
+        packageId: topUpMode === 'package' && selectedPackage ? selectedPackage.id : 'custom',
+        packageLabel: activeTopUpLabel,
+        coins: activeTopUpCoins,
+        bonusCoins: activeTopUpBonus,
+        amount: activeTopUpAmount,
+        currency: topUpCurrency,
+        receiptImage: receiptImage.trim(),
+        note: topUpNote.trim(),
+      });
+      savePendingTopUpRequestId(requestId);
+      onPendingTopUpRequestIdChange(requestId);
+      setReceiptImage('');
+      setTopUpNote('');
+      setTopUpSubmittedMsg(
+        `បានផ្ញើវិក្កយបត្របញ្ចូល ${(activeTopUpCoins + activeTopUpBonus).toLocaleString()} ${coinLabel} ជោគជ័យ! សូមរង់ចាំ Admin អនុម័ត កាក់នឹងចូលកាបូបអ្នកដោយស្វ័យប្រវត្តិ។`
+      );
+    } catch (err) {
+      setTopUpError(err instanceof Error ? err.message : 'Unable to submit top-up request right now.');
+    } finally {
+      setSubmittingTopUp(false);
+    }
+  };
+
+  const handleStartAdMission = (mission: AdMissionItem) => {
+    // Track ad click analytics
+    if (mission.kind === 'ad') onClickAd(mission.raw as AdItem);
+    else if (mission.kind === 'sponsor') onClickSponsor(mission.raw as SponsorItem);
+    else if (mission.kind === 'promo') onClickPromo(mission.raw as PromoVideoItem);
+    else onClickDistroKidCard(mission.raw as DistroKidPromoCard);
+
+    setAdRewardFeedback(null);
+    setActiveMissionId(mission.id);
+    setMissionWaitLeft(adRewardMinViewSec);
+  };
+
+  const handleClaimAdMission = async (mission: AdMissionItem) => {
+    if (!adRewardEnabled || dailyLimitReached || cooldownRemainingSec > 0 || missionWaitLeft > 0) return;
+    setClaimingMissionId(mission.id);
+    setAdRewardFeedback(null);
+    try {
+      let currentWallet = wallet;
+      if (!currentWallet) {
+        const ensured = await ensureUserWalletAndClaimReferral({
+          walletCode,
+          deviceId,
+          referrerCode: null,
+          settings,
+        });
+        currentWallet = ensured.wallet;
+      }
+      if (!currentWallet) {
+        throw new Error('មិនអាចភ្ជាប់កាបូបកាក់មាសបានទេ។ សូមពិនិត្យអ៊ីនធឺណិតរបស់អ្នក។');
+      }
+
+      const updated = await claimAdRewardCoins({
+        wallet: currentWallet,
+        settings,
+        adTitle: mission.title,
+      });
+      setLastAdRewardMs(Date.now());
+      setClockMs(Date.now());
+      onWalletUpdated(updated);
+      setActiveMissionId(null);
+      setAdRewardFeedback({
+        type: 'ok',
+        text: `អបអរសាទរ! អ្នកទទួលបាន +${adRewardPerClick} ${coinLabel} ពីការមើល "${mission.title}" ជោគជ័យ!`,
+      });
+    } catch (err) {
+      setAdRewardFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'មិនអាចទទួលកាក់មាសបានទេ សូមសាកល្បងម្តងទៀត។',
+      });
+    } finally {
+      setClaimingMissionId(null);
+    }
+  };
+
   const resolveUnlockedLabel = (key: string): { movieId: string; label: string } => {
     if (key.startsWith('movie:')) {
       const movieId = key.slice('movie:'.length);
@@ -162,9 +497,9 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
       className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Gold Coin Wallet and Invite Friends"
+      aria-label="Gold Coin Wallet, Top-Up and Earn from Ads"
     >
-      <div className="w-full sm:max-w-xl max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-slate-50 dark:bg-[#17212B] border border-slate-200 dark:border-white/10 shadow-2xl">
+      <div className="w-full sm:max-w-2xl max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-slate-50 dark:bg-[#17212B] border border-slate-200 dark:border-white/10 shadow-2xl">
         {/* Header */}
         <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-5 py-4 bg-white/95 dark:bg-[#17212B]/95 backdrop-blur border-b border-slate-200 dark:border-white/10">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -173,10 +508,10 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
-                កាបូបកាក់មាស &amp; ណែនាំមិត្តភក្តិ
+                កាបូប{coinLabel} · Top-Up &amp; រកកាក់ពី Ads
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                Viewer Wallet · Gold Coins &amp; Usage Report
+                Wallet {walletCode} · Top-Up KHQR · Earn from Ads · Usage Report
               </p>
             </div>
           </div>
@@ -190,13 +525,13 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-5">
+        <div className="p-4 sm:p-5 space-y-5">
           {/* Gold Balance Hero Card */}
           <div className="rounded-2xl border border-amber-500/35 bg-gradient-to-br from-amber-500/15 via-amber-500/5 to-transparent p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="text-xs font-medium text-amber-800 dark:text-amber-300">
-                  សមតុល្យកាក់មាសបច្ចុប្បន្ន · Current Balance
+                  សមតុល្យ{coinLabel}បច្ចុប្បន្ន · Current Balance
                 </div>
                 <div className="mt-1 flex items-baseline gap-2">
                   <span className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
@@ -234,11 +569,13 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
             </div>
           </div>
 
-          {/* 3 Tabs */}
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-[#0E1621] border border-slate-200 dark:border-white/10">
+          {/* 5 Clean Navigation Tabs */}
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#0E1621] border border-slate-200 dark:border-white/10 overflow-x-auto">
             {(
               [
-                { id: 'invite', label: 'ណែនាំមិត្តភក្តិ', icon: <UserPlus className="w-3.5 h-3.5" /> },
+                { id: 'topup', label: 'បញ្ចូលកាក់ (Top-Up)', icon: <CreditCard className="w-3.5 h-3.5" /> },
+                { id: 'earn_ads', label: 'រកកាក់ពី Ads', icon: <Sparkles className="w-3.5 h-3.5" /> },
+                { id: 'invite', label: 'ណែនាំមិត្ត', icon: <UserPlus className="w-3.5 h-3.5" /> },
                 { id: 'report', label: 'របាយការណ៍', icon: <History className="w-3.5 h-3.5" /> },
                 { id: 'restore', label: 'កូដកាបូប', icon: <KeyRound className="w-3.5 h-3.5" /> },
               ] as const
@@ -247,19 +584,510 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-colors ${
+                className={`flex-1 min-w-fit inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
                   tab === item.id
-                    ? 'bg-[#0088CC] text-white'
+                    ? item.id === 'topup'
+                      ? 'bg-amber-500 text-slate-950'
+                      : item.id === 'earn_ads'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-[#0088CC] text-white'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
                 }`}
               >
                 {item.icon}
-                <span className="truncate">{item.label}</span>
+                <span>{item.label}</span>
               </button>
             ))}
           </div>
 
-          {/* TAB 1: INVITE FRIENDS */}
+          {/* ==================== TAB 1: TOP-UP GOLD COINS (KHQR) ==================== */}
+          {tab === 'topup' && (
+            <div className="space-y-4">
+              {/* Live Pending / Approved / Rejected Top-Up Request Status */}
+              {pendingTopUpRequest && (
+                <div
+                  className={`rounded-2xl border p-4 space-y-2 ${
+                    pendingTopUpRequest.status === 'pending'
+                      ? 'border-[#2AABEE]/40 bg-[#2AABEE]/10'
+                      : pendingTopUpRequest.status === 'approved'
+                      ? 'border-emerald-500/40 bg-emerald-500/10'
+                      : 'border-rose-500/40 bg-rose-500/10'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                      {pendingTopUpRequest.status === 'pending' ? (
+                        <Clock className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE] shrink-0" />
+                      ) : pendingTopUpRequest.status === 'approved' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                      ) : (
+                        <X className="w-4 h-4 text-rose-500 shrink-0" />
+                      )}
+                      <span>
+                        {pendingTopUpRequest.status === 'pending'
+                          ? 'កំពុងរង់ចាំ Admin ពិនិត្យវិក្កយបត្រ Top-Up'
+                          : pendingTopUpRequest.status === 'approved'
+                          ? 'Top-Up ត្រូវបានអនុម័តជោគជ័យ!'
+                          : 'សំណើ Top-Up មិនត្រូវបានអនុម័ត'}
+                      </span>
+                    </div>
+                    {pendingTopUpRequest.status !== 'pending' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          savePendingTopUpRequestId(null);
+                          onPendingTopUpRequestIdChange(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white/80 dark:bg-white/10 text-[11px] font-semibold"
+                      >
+                        បញ្ចូលថ្មី
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-700 dark:text-slate-200">
+                    កញ្ចប់៖ <strong>{pendingTopUpRequest.packageLabel}</strong> · ចំនួនសរុប{' '}
+                    <strong className="font-mono text-amber-600 dark:text-amber-300">
+                      +{(pendingTopUpRequest.coins + (pendingTopUpRequest.bonusCoins || 0)).toLocaleString()} {coinLabel}
+                    </strong>{' '}
+                    ({pendingTopUpRequest.amount} {pendingTopUpRequest.currency})
+                  </p>
+                  {pendingTopUpRequest.status === 'pending' && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      ពេល Admin ចុច Approve កាក់មាសនឹងចូលកាបូប <span className="font-mono font-bold">{walletCode}</span> របស់អ្នកដោយស្វ័យប្រវត្តិ។
+                    </p>
+                  )}
+                  {pendingTopUpRequest.adminNote && pendingTopUpRequest.status !== 'pending' && (
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      កំណត់ចំណាំ Admin: {pendingTopUpRequest.adminNote}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {!topUpEnabled ? (
+                <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] p-6 text-center space-y-2">
+                  <CreditCard className="w-8 h-8 text-slate-400 mx-auto" />
+                  <div className="text-sm font-bold text-slate-900 dark:text-white">
+                    មុខងារ Top-Up {coinLabel} ត្រូវបានផ្អាកបណ្តោះអាសន្ន
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    អ្នកនៅតែអាចរក{coinLabel}ឥតគិតថ្លៃបានតាមរយៈការមើល Ads ឬណែនាំមិត្តភក្តិ។
+                  </p>
+                </div>
+              ) : (
+                <form onSubmit={(e) => void handleSubmitTopUp(e)} className="space-y-4">
+                  {/* Step 1: Choose Recommended Package OR Custom Coin Amount */}
+                  <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] p-4 space-y-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                          ១. ជ្រើសរើសកញ្ចប់ ឬកំណត់ចំនួន{coinLabel}ដោយសេរី
+                        </h3>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          ទម្រង់បង់ប្រាក់ដូច VIP KHQR — ស្កេនបង់ប្រាក់ រួចផ្ញើរូបវិក្កយបត្រ។
+                        </p>
+                      </div>
+                      <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#17212B] border border-slate-200 dark:border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => setTopUpMode('package')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                            topUpMode === 'package'
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          កញ្ចប់ណែនាំ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTopUpMode('custom')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                            topUpMode === 'custom'
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          កំណត់ដោយសេរី
+                        </button>
+                      </div>
+                    </div>
+
+                    {topUpMode === 'package' ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {packages.map((pack) => {
+                          const isSelected = selectedPackage?.id === pack.id;
+                          return (
+                            <button
+                              key={pack.id}
+                              type="button"
+                              onClick={() => setSelectedPackId(pack.id)}
+                              className={`relative text-left p-3.5 rounded-xl border transition-all ${
+                                isSelected
+                                  ? 'border-amber-500 bg-amber-500/12 ring-2 ring-amber-500/30'
+                                  : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#17212B] hover:border-amber-500/50'
+                              }`}
+                            >
+                              {pack.isRecommended && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-bold mb-1.5">
+                                  <Star className="w-3 h-3 fill-current" />
+                                  Recommended
+                                </span>
+                              )}
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                    {pack.label}
+                                  </div>
+                                  <div className="mt-0.5 flex items-baseline gap-1.5">
+                                    <span className="text-base font-mono font-bold text-amber-600 dark:text-amber-400">
+                                      {pack.coins.toLocaleString()}
+                                    </span>
+                                    {pack.bonusCoins > 0 && (
+                                      <span className="text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                        +{pack.bonusCoins.toLocaleString()} Bonus
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <div className="text-sm font-mono font-bold text-slate-900 dark:text-white">
+                                    {pack.price} {topUpCurrency}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500">
+                                    សរុប {(pack.coins + (pack.bonusCoins || 0)).toLocaleString()} {coinLabel}
+                                  </div>
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#17212B] border border-slate-200 dark:border-white/10 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                          <label className="flex-1 space-y-1 text-xs">
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              បញ្ចូលចំនួន{coinLabel}ដែលចង់ទិញ (អប្បបរមា {minCustomCoins})
+                            </span>
+                            <input
+                              type="number"
+                              min={minCustomCoins}
+                              max={1000000}
+                              value={customCoins}
+                              onChange={(e) => setCustomCoins(Math.max(1, Number(e.target.value) || 0))}
+                              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0E1621] text-base font-mono font-bold text-slate-900 dark:text-white"
+                            />
+                          </label>
+                          <div className="px-4 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-center sm:text-right shrink-0">
+                            <div className="text-[10px] text-amber-800 dark:text-amber-300">
+                              ទឹកប្រាក់ត្រូវផ្ទេរ ({customRate} {coinLabel} = 1 {topUpCurrency})
+                            </div>
+                            <div className="text-lg font-mono font-bold text-slate-900 dark:text-white">
+                              {computedCustomAmount.toLocaleString()} {topUpCurrency}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {[minCustomCoins, 50, 100, 250, 500, 1000]
+                            .filter((v, i, arr) => v >= minCustomCoins && arr.indexOf(v) === i)
+                            .map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => setCustomCoins(preset)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-colors ${
+                                  customCoins === preset
+                                    ? 'bg-amber-500 text-slate-950 border-amber-500'
+                                    : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                {preset.toLocaleString()} {coinLabel}
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Step 2: Scan KHQR & Upload Receipt */}
+                  <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] p-4 space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <QrCode className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE]" />
+                        <span>២. ស្កេន KHQR បង់ប្រាក់ រួចផ្ញើវិក្កយបត្រ</span>
+                      </h3>
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono text-xs font-bold">
+                        {activeTopUpAmount} {topUpCurrency}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row items-center gap-4 p-3.5 rounded-xl bg-slate-50 dark:bg-[#17212B] border border-slate-200 dark:border-white/10">
+                      {paymentQrSrc ? (
+                        <img
+                          src={paymentQrSrc}
+                          alt="Channel KHQR Payment Code"
+                          referrerPolicy="no-referrer"
+                          className="w-40 h-40 object-contain rounded-xl bg-white p-2 border border-slate-200 dark:border-white/10 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-36 h-36 rounded-xl bg-slate-200 dark:bg-white/5 flex flex-col items-center justify-center text-slate-500 text-xs text-center p-3 shrink-0">
+                          <QrCode className="w-8 h-8 mb-1 opacity-60" />
+                          <span>Admin hasn&apos;t set KHQR yet</span>
+                        </div>
+                      )}
+
+                      <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
+                        {settings.paymentAccountName && (
+                          <div className="text-xs font-bold text-slate-900 dark:text-white">
+                            ឈ្មោះគណនី៖ {settings.paymentAccountName}
+                          </div>
+                        )}
+                        <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {settings.paymentInstructions ||
+                            'ស្កេន KHQR បង់ប្រាក់តាមទឹកប្រាក់ខាងលើ រួច Upload រូបវិក្កយបត្រដើម្បីទទួលកាក់មាសចូលកាបូប។'}
+                        </div>
+                        <div className="inline-flex flex-wrap items-center gap-2 text-[11px] font-mono bg-white dark:bg-[#0E1621] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10">
+                          <span className="text-slate-500">Wallet:</span>
+                          <strong className="text-slate-900 dark:text-white">{walletCode}</strong>
+                          <span className="text-slate-400">·</span>
+                          <strong className="text-emerald-600 dark:text-emerald-400">
+                            +{(activeTopUpCoins + activeTopUpBonus).toLocaleString()} {coinLabel}
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+
+                    <ImageSourceInput
+                      label="រូបភាពវិក្កយបត្រផ្ទេរប្រាក់ (Upload KHQR Receipt Screenshot) *"
+                      value={receiptImage}
+                      onChange={setReceiptImage}
+                      maxWidth={900}
+                      maxHeight={1200}
+                      helperText="ប្រព័ន្ធបង្រួមទំហំរូបដោយស្វ័យប្រវត្តិ (Free Plan Optimized)។"
+                    />
+
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={topUpNote}
+                      onChange={(e) => setTopUpNote(e.target.value)}
+                      placeholder="កំណត់ចំណាំបន្ថែម (ឧ. ឈ្មោះអ្នកផ្ទេរ ឬលេខទូរស័ព្ទ - ជម្រើសបន្ថែម)"
+                      className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#17212B]"
+                    />
+
+                    {topUpError && <p className="text-xs text-rose-500 font-medium">{topUpError}</p>}
+                    {topUpSubmittedMsg && (
+                      <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300 font-medium">
+                        {topUpSubmittedMsg}
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={submittingTopUp || !receiptImage.trim()}
+                      className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-sm font-bold shadow-md transition-colors disabled:opacity-50"
+                    >
+                      <CreditCard className="w-4 h-4" />
+                      {submittingTopUp
+                        ? 'កំពុងផ្ញើវិក្កយបត្រ...'
+                        : `ផ្ញើវិក្កយបត្របញ្ចូល ${(activeTopUpCoins + activeTopUpBonus).toLocaleString()} ${coinLabel} (${activeTopUpAmount} ${topUpCurrency})`}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
+          {/* ==================== TAB 2: EARN GOLD COINS FROM ADS ==================== */}
+          {tab === 'earn_ads' && (
+            <div className="space-y-4">
+              {/* Daily Progress & Rules Summary */}
+              <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0">
+                      <Sparkles className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        រក{coinLabel}ឥតគិតថ្លៃដោយការចុចមើល Ads លើវេបសាយ
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        ចុចមើលផ្ទាំង Ads ខាងក្រោម ១ ដង ទទួលបាន{' '}
+                        <strong className="font-mono text-emerald-700 dark:text-emerald-300">
+                          +{adRewardPerClick} {coinLabel}
+                        </strong>{' '}
+                        (អតិបរមា {adRewardDailyLimit} ដង/ថ្ងៃ)
+                      </p>
+                    </div>
+                  </div>
+                  <div className="px-3 py-1.5 rounded-xl bg-white/85 dark:bg-[#0E1621]/85 border border-emerald-500/30 font-mono text-xs font-bold text-emerald-700 dark:text-emerald-300 self-start sm:self-auto shrink-0">
+                    ថ្ងៃនេះ: {adRewardTodayCount} / {adRewardDailyLimit}
+                  </div>
+                </div>
+
+                {/* Progress Bar */}
+                <div className="h-2 w-full rounded-full bg-white/70 dark:bg-[#0E1621] overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-500 transition-all duration-300"
+                    style={{
+                      width: `${Math.min(100, (adRewardTodayCount / adRewardDailyLimit) * 100)}%`,
+                    }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                  <span>
+                    របៀបរកកាក់៖ ចុច <strong>«មើល Ads»</strong> → រង់ចាំ {adRewardMinViewSec}s → ចុច{' '}
+                    <strong>«ទទួល +{adRewardPerClick} {coinLabel}»</strong>
+                  </span>
+                  {cooldownRemainingSec > 0 && !dailyLimitReached && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-800 dark:text-amber-300 font-mono font-bold">
+                      <Timer className="w-3 h-3" />
+                      សម្រាក {cooldownRemainingSec}s
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {adRewardFeedback && (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 ${
+                    adRewardFeedback.type === 'ok'
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {adRewardFeedback.type === 'ok' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <X className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{adRewardFeedback.text}</span>
+                </div>
+              )}
+
+              {!adRewardEnabled ? (
+                <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] p-6 text-center text-xs text-slate-500">
+                  កម្មវិធីរក{coinLabel}ពីការមើល Ads ត្រូវបានបិទបណ្តោះអាសន្នដោយ Admin។
+                </div>
+              ) : dailyLimitReached ? (
+                <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-5 text-center space-y-2">
+                  <CheckCircle2 className="w-8 h-8 text-amber-500 mx-auto" />
+                  <div className="text-sm font-bold text-slate-900 dark:text-white">
+                    អ្នកបានបំពេញភារកិច្ចមើល Ads គ្រប់ {adRewardDailyLimit}/{adRewardDailyLimit} ដងសម្រាប់ថ្ងៃនេះហើយ!
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    សូមត្រឡប់មករកកាក់បន្ថែមនៅថ្ងៃស្អែក ឬណែនាំមិត្តភក្តិ / Top-Up ដើម្បីទទួល{coinLabel}ភ្លាមៗ។
+                  </p>
+                </div>
+              ) : adMissions.length === 0 ? (
+                <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] p-6 text-center text-xs text-slate-500">
+                  មិនទាន់មានផ្ទាំង Ads សកម្មនៅឡើយទេ។ សូមរក{coinLabel}តាមរយៈការណែនាំមិត្តភក្តិ ឬ Top-Up!
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {adMissions.map((mission) => {
+                    const isActiveMission = activeMissionId === mission.id;
+                    const readyToClaim = isActiveMission && missionWaitLeft === 0;
+                    const isClaiming = claimingMissionId === mission.id;
+                    const safeThumb = sanitizeImageSrc(mission.imageUrl);
+
+                    return (
+                      <div
+                        key={mission.id}
+                        className={`rounded-2xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                          readyToClaim
+                            ? 'border-emerald-500 bg-emerald-500/10'
+                            : isActiveMission
+                            ? 'border-[#2AABEE] bg-[#2AABEE]/5'
+                            : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-14 h-12 rounded-xl overflow-hidden bg-slate-100 dark:bg-[#17212B] border border-slate-200 dark:border-white/10 flex items-center justify-center shrink-0">
+                            {safeThumb ? (
+                              <img
+                                src={safeThumb}
+                                alt={mission.title}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : mission.kind === 'distrokid' ? (
+                              <Disc3 className="w-5 h-5 text-emerald-500" />
+                            ) : mission.kind === 'promo' ? (
+                              <Play className="w-5 h-5 text-rose-500" />
+                            ) : mission.kind === 'sponsor' ? (
+                              <ShieldCheck className="w-5 h-5 text-amber-500" />
+                            ) : (
+                              <Megaphone className="w-5 h-5 text-[#0088CC]" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-300">
+                                {mission.badge}
+                              </span>
+                              <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                                +{adRewardPerClick} {coinLabel}
+                              </span>
+                            </div>
+                            <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                              {mission.title}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {mission.subtitle}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="shrink-0">
+                          {readyToClaim ? (
+                            <button
+                              type="button"
+                              disabled={isClaiming || cooldownRemainingSec > 0}
+                              onClick={() => void handleClaimAdMission(mission)}
+                              className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-md transition-colors disabled:opacity-50"
+                            >
+                              <Coins className="w-4 h-4" />
+                              {isClaiming
+                                ? 'កំពុងបញ្ចូល...'
+                                : cooldownRemainingSec > 0
+                                ? `រង់ចាំ ${cooldownRemainingSec}s`
+                                : `ទទួល +${adRewardPerClick} ${coinLabel}`}
+                            </button>
+                          ) : isActiveMission ? (
+                            <button
+                              type="button"
+                              disabled
+                              className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#2AABEE]/15 text-[#0088CC] dark:text-[#2AABEE] text-xs font-mono font-bold cursor-wait"
+                            >
+                              <Timer className="w-4 h-4 animate-spin" />
+                              ផ្ទៀងផ្ទាត់ {missionWaitLeft}s...
+                            </button>
+                          ) : (
+                            <a
+                              href={mission.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => handleStartAdMission(mission)}
+                              className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-bold transition-colors"
+                            >
+                              <span>មើល Ads</span>
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ==================== TAB 3: INVITE FRIENDS ==================== */}
           {tab === 'invite' && (
             <div className="space-y-4">
               <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] p-4 space-y-3">
@@ -280,7 +1108,7 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                               ? ` (មិត្តភក្តិថ្មីក៏ទទួលបាន +${welcomeCoins} ${coinLabel} ផងដែរ!)`
                               : ''
                           }`
-                        : 'Admin has paused referral rewards temporarily. You can still use existing Gold Coins in your wallet.'}
+                        : 'Admin has paused referral rewards temporarily. You can still earn Gold Coins from Ads or Top-Up.'}
                     </p>
                   </div>
                 </div>
@@ -334,16 +1162,16 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
 
               <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-[#0E1621]/50 p-3.5 text-xs text-slate-500 dark:text-slate-400 space-y-1">
                 <div className="font-semibold text-slate-700 dark:text-slate-200">
-                  របៀបទទួលបានកាក់មាស (How it works):
+                  របៀបទទួលបាន{coinLabel} (How it works):
                 </div>
                 <p>1. ចុចប៊ូតុង Facebook, Telegram, WhatsApp, X ឬ Copy តំណភ្ជាប់ផ្ញើទៅមិត្តភក្តិ។</p>
                 <p>2. ពេលមិត្តភក្តិថ្មីបើកវេបសាយតាមតំណរបស់អ្នក កាក់មាសនឹងចូលកាបូបអ្នកភ្លាមៗដោយស្វ័យប្រវត្តិ។</p>
-                <p>3. ប្រើកាក់មាសដើម្បីដោះសោរឿង ឬភាគរឿងដែលជាប់កាក់មាស ហើយទស្សនាបានរហូត!</p>
+                <p>3. ប្រើ{coinLabel}ដើម្បីដោះសោរឿង ឬភាគរឿងដែលជាប់កាក់មាស ហើយទស្សនាបានរហូត!</p>
               </div>
             </div>
           )}
 
-          {/* TAB 2: USAGE REPORT & TRANSACTION HISTORY */}
+          {/* ==================== TAB 4: USAGE REPORT & TRANSACTION HISTORY ==================== */}
           {tab === 'report' && (
             <div className="space-y-4">
               {/* Unlocked Videos Summary */}
@@ -357,7 +1185,7 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                 </div>
                 {unlockedItems.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    មិនទាន់មានវីដេអូដែលបានដោះសោដោយកាក់មាសនៅឡើយទេ។
+                    មិនទាន់មានវីដេអូដែលបានដោះសោដោយ{coinLabel}នៅឡើយទេ។
                   </p>
                 ) : (
                   <div className="space-y-1.5 max-h-40 overflow-y-auto">
@@ -393,7 +1221,7 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
                     <History className="w-4 h-4 text-amber-500" />
-                    <span>របាយការណ៍ប្រើប្រាស់កាក់មាស (Usage Report)</span>
+                    <span>របាយការណ៍ប្រើប្រាស់{coinLabel} (Usage Report)</span>
                   </h3>
                   <span className="text-[11px] font-mono text-slate-500">
                     {transactions.length} records
@@ -402,7 +1230,7 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
 
                 {transactions.length === 0 ? (
                   <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                    មិនទាន់មានប្រវត្តិចំណូល ឬចំណាយកាក់មាសនៅឡើយទេ។ ចាប់ផ្តើមណែនាំមិត្តភក្តិដើម្បីទទួលបានកាក់មាស!
+                    មិនទាន់មានប្រវត្តិចំណូល ឬចំណាយ{coinLabel}នៅឡើយទេ។ ចាប់ផ្តើមមើល Ads, ណែនាំមិត្តភក្តិ ឬ Top-Up!
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-200 dark:divide-white/10 max-h-64 overflow-y-auto">
@@ -432,7 +1260,11 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                                 {tx.title}
                               </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                {tx.type === 'referral_reward'
+                                {tx.type === 'coin_topup'
+                                  ? 'បញ្ចូលកាក់មាស (Top-Up)'
+                                  : tx.type === 'ad_reward'
+                                  ? 'រង្វាន់មើល Ads'
+                                  : tx.type === 'referral_reward'
                                   ? 'ណែនាំមិត្តភក្តិ'
                                   : tx.type === 'welcome_bonus'
                                   ? 'កាដូស្វាគមន៍'
@@ -469,7 +1301,7 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
             </div>
           )}
 
-          {/* TAB 3: WALLET RECOVERY CODE */}
+          {/* ==================== TAB 5: WALLET RECOVERY CODE ==================== */}
           {tab === 'restore' && (
             <div className="space-y-4">
               <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] p-4 space-y-2.5">
@@ -477,7 +1309,7 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                   កូដកាបូបផ្ទាល់ខ្លួនរបស់អ្នក (Your Wallet Recovery Code)
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  រក្សាទុកកូដនេះដើម្បីស្តារកាក់មាស និងវីដេអូដែលបានដោះសោឡើងវិញ ប្រសិនបើអ្នកប្តូរទូរស័ព្ទ ឬលុប Cache (មិនចាំបាច់បង្កើតគណនីទេ)។
+                  រក្សាទុកកូដនេះដើម្បីស្តារ{coinLabel} និងវីដេអូដែលបានដោះសោឡើងវិញ ប្រសិនបើអ្នកប្តូរទូរស័ព្ទ ឬលុប Cache (មិនចាំបាច់បង្កើតគណនីទេ)។
                 </p>
                 <div className="flex items-center gap-2">
                   <code className="flex-1 px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#17212B] border border-slate-200 dark:border-white/10 font-mono text-sm font-bold text-slate-900 dark:text-white tracking-wider">

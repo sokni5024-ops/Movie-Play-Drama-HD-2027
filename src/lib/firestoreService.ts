@@ -30,6 +30,7 @@ import {
   DEFAULT_CHANNEL_SETTINGS,
   STARTER_ADS,
   STARTER_ANNOUNCEMENTS,
+  STARTER_DISTROKID_CARDS,
   STARTER_MOVIES,
   STARTER_PROMO_VIDEOS,
   STARTER_SPONSORS,
@@ -40,7 +41,10 @@ import type {
   AnnouncementItem,
   BackupSnapshot,
   ChannelSettings,
+  CoinTopUpPackage,
+  CoinTopUpRequestItem,
   CoinTransaction,
+  DistroKidPromoCard,
   Movie,
   PromoVideoItem,
   ReferralRecord,
@@ -166,6 +170,45 @@ export async function saveChannelSettings(settings: ChannelSettings): Promise<vo
       referralRewardCoins: Math.max(0, Math.min(100000, Math.floor(Number(settings.referralRewardCoins ?? 10) || 0))),
       referralWelcomeCoins: Math.max(0, Math.min(100000, Math.floor(Number(settings.referralWelcomeCoins ?? 0) || 0))),
       coinLabel: (settings.coinLabel || 'កាក់មាស').trim().slice(0, 40) || 'កាក់មាស',
+      coinTopUpEnabled: settings.coinTopUpEnabled !== false,
+      coinTopUpCurrency: (settings.coinTopUpCurrency || 'USD').trim().slice(0, 12) || 'USD',
+      ...(Array.isArray(settings.coinTopUpPackages)
+        ? {
+            coinTopUpPackages: settings.coinTopUpPackages.slice(0, 12).map((p: CoinTopUpPackage, idx: number) => ({
+              id: (p.id || `pack_${idx + 1}`).trim().slice(0, 64),
+              label: (p.label || `Pack ${idx + 1}`).trim().slice(0, 80),
+              coins: Math.max(1, Math.min(10000000, Math.floor(Number(p.coins) || 1))),
+              bonusCoins: Math.max(0, Math.min(10000000, Math.floor(Number(p.bonusCoins) || 0))),
+              price: Math.max(0, Math.min(10000000, Number(p.price) || 0)),
+              isRecommended: Boolean(p.isRecommended),
+            })),
+          }
+        : {}),
+      coinTopUpCustomRatePerUnit: Math.max(
+        0,
+        Math.min(100000, Math.floor(Number(settings.coinTopUpCustomRatePerUnit ?? 50) || 0))
+      ),
+      coinTopUpMinCustomCoins: Math.max(
+        1,
+        Math.min(100000, Math.floor(Number(settings.coinTopUpMinCustomCoins ?? 25) || 1))
+      ),
+      adRewardEnabled: settings.adRewardEnabled !== false,
+      adRewardCoinsPerClick: Math.max(
+        1,
+        Math.min(10000, Math.floor(Number(settings.adRewardCoinsPerClick ?? 2) || 1))
+      ),
+      adRewardDailyLimit: Math.max(
+        1,
+        Math.min(500, Math.floor(Number(settings.adRewardDailyLimit ?? 10) || 1))
+      ),
+      adRewardCooldownSeconds: Math.max(
+        0,
+        Math.min(3600, Math.floor(Number(settings.adRewardCooldownSeconds ?? 15) || 0))
+      ),
+      adRewardMinViewSeconds: Math.max(
+        0,
+        Math.min(120, Math.floor(Number(settings.adRewardMinViewSeconds ?? 5) || 0))
+      ),
       ...(settings.coinDiscountEvent
         ? {
             coinDiscountEvent: {
@@ -319,6 +362,13 @@ export const subscribePromoVideos = (
   onData: (items: PromoVideoItem[]) => void,
   onError?: (err: Error) => void
 ) => subscribePublicCollection<PromoVideoItem>('promo_videos', 'promo_videos', safeMode, cacheTtlMinutes, 80, onData, onError);
+
+export const subscribeDistroKidCards = (
+  safeMode: boolean,
+  cacheTtlMinutes: number,
+  onData: (items: DistroKidPromoCard[]) => void,
+  onError?: (err: Error) => void
+) => subscribePublicCollection<DistroKidPromoCard>('distrokid_cards', 'distrokid_cards', safeMode, cacheTtlMinutes, 80, onData, onError);
 
 export const subscribeAnnouncements = (
   safeMode: boolean,
@@ -548,6 +598,80 @@ export async function incrementPromoClicks(id: string, safeMode: boolean): Promi
   if (safeMode) return;
   try {
     await updateDoc(doc(db, 'promo_videos', id), { clicks: increment(1) });
+    trackFirestoreOps({ writes: 1 });
+  } catch {
+    // non-blocking
+  }
+}
+
+// ==================== DISTROKID PROMO CARDS ====================
+export async function upsertDistroKidCard(
+  card: Omit<DistroKidPromoCard, 'createdAt' | 'updatedAt'>,
+  isNew: boolean
+): Promise<string> {
+  const id = card.id || generateDocumentId('dk');
+  const path = `distrokid_cards/${id}`;
+  try {
+    const payload = {
+      title: card.title.trim().slice(0, 160),
+      artistName: (card.artistName || '').trim().slice(0, 120),
+      badgeText: (card.badgeText || 'NEW RELEASE').trim().slice(0, 40),
+      ctaText: (card.ctaText || 'Listen Now').trim().slice(0, 60),
+      imageUrl: (card.imageUrl || '').slice(0, 450000),
+      aspectRatio: (['9:16', '1:1', '4:5', 'full_width', 'custom'] as const).includes(card.aspectRatio)
+        ? card.aspectRatio
+        : '9:16',
+      customWidth: Math.max(0, Math.min(3000, Math.floor(Number(card.customWidth) || 0))),
+      customHeight: Math.max(0, Math.min(3000, Math.floor(Number(card.customHeight) || 0))),
+      primaryUrl: card.primaryUrl.trim().slice(0, 1000),
+      spotifyUrl: (card.spotifyUrl || '').trim().slice(0, 1000),
+      appleMusicUrl: (card.appleMusicUrl || '').trim().slice(0, 1000),
+      youtubeUrl: (card.youtubeUrl || '').trim().slice(0, 1000),
+      placement: (
+        ['feed_showcase', 'top_banner', 'in_feed', 'sticky_bottom', 'popup', 'pre_link', 'all'] as const
+      ).includes(card.placement)
+        ? card.placement
+        : 'all',
+      inFeedInterval: Math.max(1, Math.min(50, Math.floor(Number(card.inFeedInterval) || 3))),
+      cssAnimation: (['none', 'subtle_pulse', 'float', 'shimmer'] as const).includes(
+        card.cssAnimation || 'none'
+      )
+        ? card.cssAnimation || 'none'
+        : 'none',
+      startDate: (card.startDate || '').trim().slice(0, 40),
+      endDate: (card.endDate || '').trim().slice(0, 40),
+      isActive: Boolean(card.isActive),
+      clicks: Math.max(0, Number(card.clicks) || 0),
+      updatedAt: serverTimestamp(),
+    };
+    if (isNew) {
+      await setDoc(doc(db, 'distrokid_cards', id), { ...payload, createdAt: serverTimestamp() });
+    } else {
+      await updateDoc(doc(db, 'distrokid_cards', id), payload);
+    }
+    trackFirestoreOps({ writes: 1 });
+    clearAllCachedCollections();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteDistroKidCard(id: string): Promise<void> {
+  const path = `distrokid_cards/${id}`;
+  try {
+    await deleteDoc(doc(db, 'distrokid_cards', id));
+    trackFirestoreOps({ deletes: 1 });
+    clearAllCachedCollections();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function incrementDistroKidCardClicks(id: string, safeMode: boolean): Promise<void> {
+  if (safeMode) return;
+  try {
+    await updateDoc(doc(db, 'distrokid_cards', id), { clicks: increment(1) });
     trackFirestoreOps({ writes: 1 });
   } catch {
     // non-blocking
@@ -1095,6 +1219,217 @@ export async function unlockVideoWithCoins(params: {
   }
 }
 
+export async function claimAdRewardCoins(params: {
+  wallet: UserWallet;
+  settings: ChannelSettings;
+  adTitle: string;
+}): Promise<UserWallet> {
+  if (params.settings.adRewardEnabled === false) {
+    throw new Error('កម្មវិធីរកកាក់មាសពីការមើល Ads ត្រូវបានបិទបណ្តោះអាសន្ន។');
+  }
+  const reward = Math.max(1, Math.min(10000, Math.floor(Number(params.settings.adRewardCoinsPerClick ?? 2) || 1)));
+  const dailyLimit = Math.max(1, Math.min(500, Math.floor(Number(params.settings.adRewardDailyLimit ?? 10) || 1)));
+  const todayKey = getTodayDateKey();
+
+  const currentCount = params.wallet.adRewardDateKey === todayKey ? params.wallet.adRewardDailyCount || 0 : 0;
+  if (currentCount >= dailyLimit) {
+    throw new Error(`អ្នកបានឈានដល់ដែនកំណត់រកកាក់ពី Ads ប្រចាំថ្ងៃ (${dailyLimit}/${dailyLimit} ដង) ហើយ។ សូមសាកល្បងម្តងទៀតថ្ងៃស្អែក!`);
+  }
+
+  const nextDailyCount = currentCount + 1;
+  const nextBalance = (params.wallet.balance || 0) + reward;
+  const nextTotalEarned = (params.wallet.totalEarned || 0) + reward;
+  const tx: CoinTransaction = {
+    id: generateDocumentId('tx'),
+    type: 'ad_reward',
+    amount: reward,
+    title: `មើល Ads: ${params.adTitle}`.slice(0, 140),
+    createdAtMs: Date.now(),
+  };
+  const nextTransactions = [tx, ...(params.wallet.recentTransactions || [])].slice(0, 50);
+
+  const path = `wallets/${params.wallet.walletCode}`;
+  try {
+    await updateDoc(doc(db, 'wallets', params.wallet.walletCode), {
+      balance: nextBalance,
+      totalEarned: nextTotalEarned,
+      adRewardDateKey: todayKey,
+      adRewardDailyCount: nextDailyCount,
+      recentTransactions: nextTransactions,
+      updatedAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
+    const updatedWallet: UserWallet = {
+      ...params.wallet,
+      balance: nextBalance,
+      totalEarned: nextTotalEarned,
+      adRewardDateKey: todayKey,
+      adRewardDailyCount: nextDailyCount,
+      recentTransactions: nextTransactions,
+    };
+    writeCachedWallet(updatedWallet);
+    return updatedWallet;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ==================== GOLD COIN TOP-UP REQUESTS (KHQR PAYMENT FLOW) ====================
+export async function submitCoinTopUpRequest(params: {
+  walletCode: string;
+  deviceId: string;
+  packageId?: string;
+  packageLabel: string;
+  coins: number;
+  bonusCoins: number;
+  amount: number;
+  currency: string;
+  receiptImage: string;
+  note?: string;
+}): Promise<string> {
+  const id = generateDocumentId('topup');
+  const path = `coin_topup_requests/${id}`;
+  try {
+    await setDoc(doc(db, 'coin_topup_requests', id), {
+      walletCode: normalizeWalletCode(params.walletCode),
+      deviceId: params.deviceId,
+      packageId: (params.packageId || 'custom').trim().slice(0, 64),
+      packageLabel: params.packageLabel.trim().slice(0, 120),
+      coins: Math.max(1, Math.min(10000000, Math.floor(Number(params.coins) || 1))),
+      bonusCoins: Math.max(0, Math.min(10000000, Math.floor(Number(params.bonusCoins) || 0))),
+      amount: Math.max(0, Math.min(10000000, Number(params.amount) || 0)),
+      currency: (params.currency || 'USD').trim().slice(0, 12),
+      receiptImage: params.receiptImage.slice(0, 450000),
+      note: (params.note || '').trim().slice(0, 300),
+      status: 'pending',
+      adminNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeOwnCoinTopUpRequest(
+  requestId: string,
+  onData: (item: CoinTopUpRequestItem | null) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'coin_topup_requests', requestId),
+    (snap) => {
+      trackFirestoreOps({ reads: 1 });
+      if (!snap.exists()) {
+        onData(null);
+      } else {
+        onData({ id: snap.id, ...(snap.data() as Omit<CoinTopUpRequestItem, 'id'>) });
+      }
+    },
+    () => {
+      // ignore transient offline/permission listener errors
+    }
+  );
+}
+
+export function subscribeAllCoinTopUpRequestsAdmin(
+  onData: (items: CoinTopUpRequestItem[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'coin_topup_requests'), orderBy('createdAt', 'desc'), limit(150));
+  return onSnapshot(
+    q,
+    (snap) => {
+      trackFirestoreOps({ reads: Math.max(1, snap.size) });
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CoinTopUpRequestItem, 'id'>) })));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'coin_topup_requests');
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function approveCoinTopUpRequestAdmin(params: {
+  request: CoinTopUpRequestItem;
+  adminNote?: string;
+}): Promise<void> {
+  const req = params.request;
+  if (req.status !== 'pending') return;
+
+  const totalCredit = Math.max(1, Math.floor((req.coins || 0) + (req.bonusCoins || 0)));
+  const walletRef = doc(db, 'wallets', req.walletCode);
+  const reqRef = doc(db, 'coin_topup_requests', req.id);
+
+  try {
+    const walletSnap = await getDoc(walletRef);
+    trackFirestoreOps({ reads: 1 });
+
+    const tx: CoinTransaction = {
+      id: generateDocumentId('tx'),
+      type: 'coin_topup',
+      amount: totalCredit,
+      title: `Top-Up: ${req.packageLabel}${req.bonusCoins > 0 ? ` (+${req.bonusCoins} Bonus)` : ''}`.slice(0, 140),
+      createdAtMs: Date.now(),
+    };
+
+    const batch = writeBatch(db);
+    if (walletSnap.exists()) {
+      const existing = walletSnap.data() as Omit<UserWallet, 'id'>;
+      const nextTransactions = [tx, ...(existing.recentTransactions || [])].slice(0, 50);
+      batch.update(walletRef, {
+        balance: (existing.balance || 0) + totalCredit,
+        totalEarned: (existing.totalEarned || 0) + totalCredit,
+        recentTransactions: nextTransactions,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(walletRef, {
+        walletCode: req.walletCode,
+        deviceId: req.deviceId,
+        balance: totalCredit,
+        totalEarned: totalCredit,
+        totalSpent: 0,
+        referralCount: 0,
+        referredByCode: '',
+        unlockedItems: [],
+        recentTransactions: [tx],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.update(reqRef, {
+      status: 'approved',
+      adminNote: (params.adminNote || 'Approved & credited').trim().slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    trackFirestoreOps({ writes: 2 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `coin_topup_requests/${req.id}`);
+  }
+}
+
+export async function rejectCoinTopUpRequestAdmin(requestId: string, adminNote: string): Promise<void> {
+  const path = `coin_topup_requests/${requestId}`;
+  try {
+    await updateDoc(doc(db, 'coin_topup_requests', requestId), {
+      status: 'rejected',
+      adminNote: (adminNote || 'Payment receipt could not be verified.').trim().slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export function subscribeAllWalletsAdmin(
   onData: (items: UserWallet[]) => void,
   onError?: (err: Error) => void
@@ -1244,6 +1579,15 @@ export async function seedStarterChannelData(): Promise<void> {
     });
   });
 
+  STARTER_DISTROKID_CARDS.forEach((dk) => {
+    const { id, ...rest } = dk;
+    batch.set(doc(db, 'distrokid_cards', id), {
+      ...rest,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+
   STARTER_ANNOUNCEMENTS.forEach((ann) => {
     const { id, ...rest } = ann;
     batch.set(doc(db, 'announcements', id), {
@@ -1254,7 +1598,16 @@ export async function seedStarterChannelData(): Promise<void> {
 
   try {
     await batch.commit();
-    trackFirestoreOps({ writes: 1 + STARTER_MOVIES.length + STARTER_ADS.length + STARTER_SPONSORS.length + STARTER_PROMO_VIDEOS.length + STARTER_ANNOUNCEMENTS.length });
+    trackFirestoreOps({
+      writes:
+        1 +
+        STARTER_MOVIES.length +
+        STARTER_ADS.length +
+        STARTER_SPONSORS.length +
+        STARTER_PROMO_VIDEOS.length +
+        STARTER_DISTROKID_CARDS.length +
+        STARTER_ANNOUNCEMENTS.length,
+    });
     clearAllCachedCollections();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'seedStarterChannelData');
@@ -1283,11 +1636,13 @@ export async function exportFullFirestoreBackup(
     'ads',
     'sponsors',
     'promo_videos',
+    'distrokid_cards',
     'announcements',
     'vip_requests',
     'vip_passes',
     'wallets',
     'referrals',
+    'coin_topup_requests',
   ] as const;
 
   const collectionsData: BackupSnapshot['collections'] = {
@@ -1296,11 +1651,13 @@ export async function exportFullFirestoreBackup(
     ads: [],
     sponsors: [],
     promo_videos: [],
+    distrokid_cards: [],
     announcements: [],
     vip_requests: [],
     vip_passes: [],
     wallets: [],
     referrals: [],
+    coin_topup_requests: [],
   };
   const counts: Record<string, number> = {};
   let totalReads = 0;
@@ -1344,11 +1701,13 @@ export async function importFullFirestoreBackup(snapshot: BackupSnapshot): Promi
     'ads',
     'sponsors',
     'promo_videos',
+    'distrokid_cards',
     'announcements',
     'vip_requests',
     'vip_passes',
     'wallets',
     'referrals',
+    'coin_topup_requests',
   ] as const;
 
   let restoredCount = 0;
@@ -1403,11 +1762,13 @@ export function getEstimatedStorageFromData(data: {
   ads: AdItem[];
   sponsors: SponsorItem[];
   promoVideos: PromoVideoItem[];
+  distroKidCards?: DistroKidPromoCard[];
   announcements: AnnouncementItem[];
   vipRequests?: VipRequestItem[];
   vipPasses?: VipPassItem[];
   wallets?: UserWallet[];
   referrals?: ReferralRecord[];
+  coinTopUpRequests?: CoinTopUpRequestItem[];
   settings?: ChannelSettings;
 }): number {
   const bytes = estimateJsonByteSize(data);
