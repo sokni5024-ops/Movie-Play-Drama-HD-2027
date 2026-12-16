@@ -107,6 +107,8 @@ service cloud.firestore {
           'channelName', 'channelHandle', 'channelDescription', 'channelLogo',
           'subscriberCountLabel', 'supportLink', 'supportQrUrl',
           'preLinkCountdownSeconds', 'autoRedirectAfterCountdown',
+          'preLinkStep2Enabled', 'preLinkTimerSplitMode', 'preLinkStep2Seconds',
+          'preLinkRequireScroll', 'preLinkStep2FallbackUrl',
           'dailyVipPrice', 'dailyVipCurrency', 'dailyVipDurationHours',
           'monthlyVipPrice', 'monthlyVipCurrency', 'monthlyVipDurationDays',
           'paymentQrUrl', 'paymentAccountName', 'paymentInstructions',
@@ -121,8 +123,13 @@ service cloud.firestore {
         && isOptionalString(data, 'subscriberCountLabel', 40)
         && isOptionalString(data, 'supportLink', 500)
         && isOptionalString(data, 'supportQrUrl', 450000)
-        && data.preLinkCountdownSeconds is number && data.preLinkCountdownSeconds >= 0 && data.preLinkCountdownSeconds <= 60
+        && data.preLinkCountdownSeconds is number && data.preLinkCountdownSeconds >= 0 && data.preLinkCountdownSeconds <= 600
         && isOptionalBool(data, 'autoRedirectAfterCountdown')
+        && isOptionalBool(data, 'preLinkStep2Enabled')
+        && (!('preLinkTimerSplitMode' in data) || data.preLinkTimerSplitMode in ['auto_50_50', 'custom'])
+        && isOptionalNumber(data, 'preLinkStep2Seconds', 0, 600)
+        && isOptionalBool(data, 'preLinkRequireScroll')
+        && isOptionalString(data, 'preLinkStep2FallbackUrl', 1000)
         && data.dailyVipPrice is number && data.dailyVipPrice >= 0 && data.dailyVipPrice <= 1000000
         && isOptionalString(data, 'dailyVipCurrency', 12)
         && isOptionalNumber(data, 'dailyVipDurationHours', 1, 720)

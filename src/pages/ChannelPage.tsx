@@ -2,8 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Bell,
+  BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Coins,
   Copy,
@@ -50,6 +53,7 @@ import {
   incrementPromoClicks,
   incrementSponsorClicks,
   lookupVipPassByCode,
+  readCachedWallet,
   subscribeAds,
   subscribeAnnouncements,
   subscribeChannelSettings,
@@ -77,6 +81,7 @@ import { NotificationDrawer } from '../components/NotificationDrawer';
 import { PreLinkAdModal } from '../components/PreLinkAdModal';
 import { SmartImage } from '../components/SmartImage';
 import { SocialInviteShareBar } from '../components/SocialInviteShareBar';
+import { UsageNotesModal } from '../components/UsageNotesModal';
 import { VipModal } from '../components/VipModal';
 import type {
   AdItem,
@@ -100,7 +105,7 @@ interface ChannelPageProps {
 export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, onOpenAdmin }) => {
   const [deviceId] = useState(() => getOrCreateDeviceId());
   const [walletCode, setWalletCode] = useState(() => getOrCreateWalletCode());
-  const [wallet, setWallet] = useState<UserWallet | null>(null);
+  const [wallet, setWallet] = useState<UserWallet | null>(() => readCachedWallet(getOrCreateWalletCode()));
   const [walletModalOpen, setWalletModalOpen] = useState(false);
   const [walletModalTab, setWalletModalTab] = useState<WalletModalTab>('invite');
   const [coinUnlockTarget, setCoinUnlockTarget] = useState<WatchTarget | null>(null);
@@ -133,6 +138,8 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
   const [vipModalOpen, setVipModalOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [notesModalOpen, setNotesModalOpen] = useState(false);
+  const [notesQuickOpen, setNotesQuickOpen] = useState(false);
   const [preLinkTarget, setPreLinkTarget] = useState<WatchTarget | null>(null);
   const [lastSeenAnnMs, setLastSeenAnnMs] = useState(() => getLastSeenAnnouncementMs());
   const [dismissedStickyAd, setDismissedStickyAd] = useState(false);
@@ -228,23 +235,44 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     return unsub;
   }, [cacheTtl]);
 
-  // Initialize Viewer Gold Coin Wallet & process one-time ?ref=CODE friend invite link
+  // Initialize Viewer Gold Coin Wallet & process one-time ?ref=CODE friend invite link (offline-safe with auto-retry)
   useEffect(() => {
     if (!settingsLoaded || walletInitDoneRef.current) return;
-    walletInitDoneRef.current = true;
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    let retryCount = 0;
 
-    const params = new URLSearchParams(window.location.search);
-    const refParam = params.get('ref')?.trim().toUpperCase() || null;
-    const shouldTryRef = Boolean(refParam && !hasLocalReferralBeenProcessed());
+    const runWalletInit = async () => {
+      if (cancelled || walletInitDoneRef.current) return;
+      walletInitDoneRef.current = true;
 
-    void ensureUserWalletAndClaimReferral({
-      walletCode,
-      deviceId,
-      referrerCode: shouldTryRef ? refParam : null,
-      settings,
-    })
-      .then((res) => {
+      const params = new URLSearchParams(window.location.search);
+      const refParam = params.get('ref')?.trim().toUpperCase() || null;
+      const shouldTryRef = Boolean(refParam && !hasLocalReferralBeenProcessed());
+
+      try {
+        const res = await ensureUserWalletAndClaimReferral({
+          walletCode,
+          deviceId,
+          referrerCode: shouldTryRef ? refParam : null,
+          settings,
+        });
+
+        if (cancelled) return;
         if (res.wallet) setWallet(res.wallet);
+
+        if (res.offline) {
+          // Network or Firestore temporarily offline: retry silently when back online
+          walletInitDoneRef.current = false;
+          if (retryCount < 3) {
+            retryCount++;
+            retryTimer = window.setTimeout(() => {
+              void runWalletInit();
+            }, 6000);
+          }
+          return;
+        }
+
         if (shouldTryRef) {
           markLocalReferralProcessed();
           // Strip ?ref= from URL cleanly without reload
@@ -259,10 +287,27 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             );
           }
         }
-      })
-      .catch((err) => {
-        console.error('Wallet init error:', err);
-      });
+      } catch (err) {
+        if (!cancelled) {
+          console.warn('Wallet sync deferred:', err instanceof Error ? err.message : String(err));
+        }
+      }
+    };
+
+    const handleOnline = () => {
+      if (!walletInitDoneRef.current) {
+        void runWalletInit();
+      }
+    };
+
+    void runWalletInit();
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      window.removeEventListener('online', handleOnline);
+    };
   }, [settingsLoaded, walletCode, deviceId, settings]);
 
   // Real-time listener on user's own Gold Coin wallet (1 single doc read)
@@ -582,6 +627,17 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
             <button
               type="button"
+              onClick={() => setNotesModalOpen(true)}
+              aria-label="របៀបប្រើប្រាស់ និងមើលរឿង (Notes)"
+              title="របៀបប្រើប្រាស់ និងមើលរឿង (Notes)"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+            >
+              <BookOpen className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE] shrink-0" />
+              <span className="hidden sm:inline">របៀបមើល</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleOpenNotifications}
               aria-label="Channel notifications"
               className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
@@ -882,6 +938,64 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               className="w-full pl-10 pr-4 py-2.5 text-sm rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2AABEE]/40"
             />
           </div>
+
+          {/* Compact Standard Usage Notes & How-to-Watch Bar */}
+          <section className="rounded-2xl border border-[#2AABEE]/25 bg-white dark:bg-[#17212B] overflow-hidden">
+            <div className="px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setNotesQuickOpen((v) => !v)}
+                aria-expanded={notesQuickOpen}
+                className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
+              >
+                <div className="w-7 h-7 rounded-lg bg-[#2AABEE]/15 text-[#0088CC] dark:text-[#2AABEE] flex items-center justify-center shrink-0">
+                  <BookOpen className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                    កំណត់ចំណាំ៖ របៀបមើលរឿង &amp; ប្រើប្រាស់ Website
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    ចុចមើលការណែនាំខ្លីៗ (Free Ads · {coinLabel} · VIP)
+                  </div>
+                </div>
+                <span className="text-slate-400 shrink-0 ml-1">
+                  {notesQuickOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setNotesModalOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-[#2AABEE]/12 hover:bg-[#2AABEE]/20 text-[#0088CC] dark:text-[#2AABEE] text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors"
+              >
+                អានលម្អិត
+              </button>
+            </div>
+
+            {notesQuickOpen && (
+              <div className="px-4 pb-3.5 pt-2 border-t border-slate-100 dark:border-white/5 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px] text-slate-600 dark:text-slate-300">
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0E1621] space-y-1">
+                  <div className="font-bold text-slate-900 dark:text-white">១. មើលរឿងឥតគិតថ្លៃ</div>
+                  <p className="leading-relaxed">
+                    ចុចរឿង → រង់ចាំ Ads → អូសចុះឡើង (Scroll) ឱ្យអស់នាទី រួចចុច <strong>Back</strong> ដើម្បីចូល Google Drive។
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0E1621] space-y-1">
+                  <div className="font-bold text-amber-600 dark:text-amber-300">២. រក {coinLabel} ឥតគិតថ្លៃ</div>
+                  <p className="leading-relaxed">
+                    ចុច <strong>Invite Friends / Share</strong> ផ្ញើ Link ឱ្យមិត្តភក្តិ ដើម្បីទទួល {coinLabel} បើករឿងពិសេស។
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0E1621] space-y-1">
+                  <div className="font-bold text-[#0088CC] dark:text-[#2AABEE]">៣. VIP មើលភ្លាមៗ</div>
+                  <p className="leading-relaxed">
+                    ចុច <strong>Get VIP</strong> ស្កេន KHQR រួចផ្ញើវិក្កយបត្រ ដើម្បីមើលរឿងភ្លាមៗគ្មាន Ads។
+                  </p>
+                </div>
+              </div>
+            )}
+          </section>
 
           {/* Pinned Post Bar */}
           {pinnedMovies.length > 0 && (
@@ -1448,6 +1562,15 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         onClose={() => setNotifOpen(false)}
         announcements={announcements}
         onSelectMovieId={scrollToMovie}
+      />
+
+      {/* Standard Usage Notes & How-to-Watch Guide Modal */}
+      <UsageNotesModal
+        isOpen={notesModalOpen}
+        onClose={() => setNotesModalOpen(false)}
+        settings={settings}
+        onOpenVip={() => setVipModalOpen(true)}
+        onOpenInvite={() => openWalletModal('invite')}
       />
     </div>
   );

@@ -1,5 +1,15 @@
-import React, { useState } from 'react';
-import { Edit3, Plus, Timer, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDownUp,
+  CheckCircle2,
+  Edit3,
+  Globe,
+  Plus,
+  Split,
+  Timer,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   deleteAd,
   deletePromoVideo,
@@ -10,6 +20,7 @@ import {
   upsertSponsor,
 } from '../../lib/firestoreService';
 import { normalizeEmbedUrl } from '../../lib/imageUtils';
+import { computePreLinkStepDurations, formatCountdownLabel } from '../PreLinkAdModal';
 import { ImageSourceInput } from '../ImageSourceInput';
 import type {
   AdCssAnimation,
@@ -17,6 +28,7 @@ import type {
   AdPlacement,
   AdSizePreset,
   ChannelSettings,
+  PreLinkTimerSplitMode,
   PromoPlacement,
   PromoVideoItem,
   SponsorItem,
@@ -30,6 +42,15 @@ interface AdminMonetizationTabProps {
   promoVideos: PromoVideoItem[];
 }
 
+const TIMER_QUICK_PRESETS = [
+  { label: '10s', seconds: 10 },
+  { label: '20s', seconds: 20 },
+  { label: '30s', seconds: 30 },
+  { label: '1 នាទី (60s)', seconds: 60 },
+  { label: '2 នាទី (120s)', seconds: 120 },
+  { label: '3 នាទី (180s)', seconds: 180 },
+];
+
 export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
   settings,
   ads,
@@ -37,9 +58,39 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
   promoVideos,
 }) => {
   const [subTab, setSubTab] = useState<'ads' | 'sponsors' | 'promos'>('ads');
-  const [countdown, setCountdown] = useState(settings.preLinkCountdownSeconds);
+  const [countdown, setCountdown] = useState(settings.preLinkCountdownSeconds ?? 10);
   const [autoRedirect, setAutoRedirect] = useState(Boolean(settings.autoRedirectAfterCountdown));
+  const [step2Enabled, setStep2Enabled] = useState(settings.preLinkStep2Enabled !== false);
+  const [timerSplitMode, setTimerSplitMode] = useState<PreLinkTimerSplitMode>(
+    settings.preLinkTimerSplitMode === 'custom' ? 'custom' : 'auto_50_50'
+  );
+  const [step2Seconds, setStep2Seconds] = useState(settings.preLinkStep2Seconds ?? 10);
+  const [requireScroll, setRequireScroll] = useState(settings.preLinkRequireScroll !== false);
+  const [step2FallbackUrl, setStep2FallbackUrl] = useState(settings.preLinkStep2FallbackUrl || '');
   const [savingTimer, setSavingTimer] = useState(false);
+  const [timerSavedNotice, setTimerSavedNotice] = useState(false);
+
+  useEffect(() => {
+    setCountdown(settings.preLinkCountdownSeconds ?? 10);
+    setAutoRedirect(Boolean(settings.autoRedirectAfterCountdown));
+    setStep2Enabled(settings.preLinkStep2Enabled !== false);
+    setTimerSplitMode(settings.preLinkTimerSplitMode === 'custom' ? 'custom' : 'auto_50_50');
+    setStep2Seconds(settings.preLinkStep2Seconds ?? 10);
+    setRequireScroll(settings.preLinkRequireScroll !== false);
+    setStep2FallbackUrl(settings.preLinkStep2FallbackUrl || '');
+  }, [settings]);
+
+  const previewDurations = useMemo(
+    () =>
+      computePreLinkStepDurations({
+        ...settings,
+        preLinkCountdownSeconds: countdown,
+        preLinkStep2Enabled: step2Enabled,
+        preLinkTimerSplitMode: timerSplitMode,
+        preLinkStep2Seconds: step2Seconds,
+      }),
+    [settings, countdown, step2Enabled, timerSplitMode, step2Seconds]
+  );
 
   // Ad Form
   const [adForm, setAdForm] = useState<Omit<AdItem, 'createdAt' | 'updatedAt'> | null>(null);
@@ -57,12 +108,20 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
 
   const handleSavePreLinkTimer = async () => {
     setSavingTimer(true);
+    setTimerSavedNotice(false);
     try {
       await saveChannelSettings({
         ...settings,
-        preLinkCountdownSeconds: countdown,
+        preLinkCountdownSeconds: Math.max(0, Math.min(600, Math.floor(Number(countdown) || 0))),
         autoRedirectAfterCountdown: autoRedirect,
+        preLinkStep2Enabled: step2Enabled,
+        preLinkTimerSplitMode: timerSplitMode,
+        preLinkStep2Seconds: Math.max(0, Math.min(600, Math.floor(Number(step2Seconds) || 0))),
+        preLinkRequireScroll: requireScroll,
+        preLinkStep2FallbackUrl: step2FallbackUrl.trim(),
       });
+      setTimerSavedNotice(true);
+      window.setTimeout(() => setTimerSavedNotice(false), 3000);
     } finally {
       setSavingTimer(false);
     }
@@ -114,50 +173,220 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Pre-Link Ad Countdown Global Config */}
-      <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#2AABEE]/15 text-[#0088CC] dark:text-[#2AABEE] flex items-center justify-center shrink-0">
-            <Timer className="w-5 h-5" />
+      {/* 2-Step Pre-Link & Ad Website Visit Timer Configuration */}
+      <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#2AABEE]/15 text-[#0088CC] dark:text-[#2AABEE] flex items-center justify-center shrink-0">
+              <Timer className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">
+                Pre-Link Ads &amp; Step 2 Website Visit Timer
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                កំណត់ពេលវេលា Ads ដំបូង + ជំហានទី ២ ចូលមើល Website Ads ពេល User ចុច Continue to Google Drive (VIP រំលងភ្លាមៗ)។
+              </div>
+            </div>
           </div>
-          <div>
-            <div className="text-sm font-semibold text-slate-900 dark:text-white">
-              Pre-Link Ad Countdown Timer
+
+          <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-xs font-semibold cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={step2Enabled}
+              onChange={(e) => setStep2Enabled(e.target.checked)}
+              className="accent-[#0088CC]"
+            />
+            <span>បើកជំហានទី ២ (ចូលមើល Website Ads)</span>
+          </label>
+        </div>
+
+        {/* Split Mode Selector */}
+        {step2Enabled && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setTimerSplitMode('auto_50_50')}
+              className={`text-left p-3 rounded-xl border transition-colors ${
+                timerSplitMode === 'auto_50_50'
+                  ? 'border-[#0088CC] bg-[#2AABEE]/10'
+                  : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] hover:border-slate-300 dark:hover:border-white/20'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                <Split className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE]" />
+                បែងចែក 50% ម្នាក់ដោយស្វ័យប្រវត្តិ (Recommended)
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                បញ្ចូលពេលវេលាសរុបតែម្តង ប្រព័ន្ធនឹងបែងចែក 50% សម្រាប់ Ads ដំបូង និង 50% សម្រាប់ Website Ads ទី ២ ដោយស្វ័យប្រវត្តិ។
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTimerSplitMode('custom')}
+              className={`text-left p-3 rounded-xl border transition-colors ${
+                timerSplitMode === 'custom'
+                  ? 'border-[#0088CC] bg-[#2AABEE]/10'
+                  : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] hover:border-slate-300 dark:hover:border-white/20'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                <Timer className="w-4 h-4 text-amber-500" />
+                កំណត់វិនាទី / នាទីដោយសេរី (Custom)
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                កំណត់រយៈពេល Ads ដំបូង និងរយៈពេល Website Ads ទី ២ ដាច់ដោយឡែកពីគ្នាតាមចិត្ត (រហូតដល់ 10 នាទី)។
+              </p>
+            </button>
+          </div>
+        )}
+
+        {/* Duration Inputs & Presets */}
+        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0E1621] border border-slate-200 dark:border-white/10 space-y-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="space-y-1 text-xs font-medium">
+              <span className="block text-slate-600 dark:text-slate-300">
+                {step2Enabled && timerSplitMode === 'auto_50_50'
+                  ? 'ពេលវេលាសរុប (វិនាទី · 0-600s)'
+                  : 'ជំហានទី ១ · Ads ដំបូង (វិនាទី · 0-600s)'}
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={600}
+                value={countdown}
+                onChange={(e) => setCountdown(Math.max(0, Math.min(600, Number(e.target.value) || 0)))}
+                className="w-28 px-3 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] font-mono text-sm font-semibold"
+              />
+            </label>
+
+            {step2Enabled && timerSplitMode === 'custom' && (
+              <label className="space-y-1 text-xs font-medium">
+                <span className="block text-slate-600 dark:text-slate-300">
+                  ជំហានទី ២ · ចូលមើល Website Ads (វិនាទី · 0-600s)
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={600}
+                  value={step2Seconds}
+                  onChange={(e) => setStep2Seconds(Math.max(0, Math.min(600, Number(e.target.value) || 0)))}
+                  className="w-28 px-3 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] font-mono text-sm font-semibold"
+                />
+              </label>
+            )}
+
+            {/* Live Split Breakdown Preview */}
+            <div className="flex-1 min-w-[220px] flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10 text-xs">
+              <span className="font-semibold text-slate-500 dark:text-slate-400">សង្ខេប:</span>
+              <span className="px-2 py-0.5 rounded-md bg-[#2AABEE]/15 text-[#0088CC] dark:text-[#2AABEE] font-mono font-bold">
+                ជំហាន 1: {formatCountdownLabel(previewDurations.step1Seconds)}
+              </span>
+              {previewDurations.step2Enabled && (
+                <>
+                  <span className="text-slate-400">+</span>
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono font-bold">
+                    ជំហាន 2 (Ads Visit): {formatCountdownLabel(previewDurations.step2Seconds)}
+                  </span>
+                </>
+              )}
+              <span className="text-slate-400">=</span>
+              <span className="font-mono font-bold text-slate-900 dark:text-white">
+                សរុប {formatCountdownLabel(previewDurations.totalSeconds)}
+              </span>
             </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              Applies when Free Users click any movie or episode title. VIP users always skip immediately.
-            </div>
+          </div>
+
+          {/* Quick Duration Presets */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">កំណត់រហ័ស:</span>
+            {TIMER_QUICK_PRESETS.map((preset) => (
+              <button
+                key={preset.seconds}
+                type="button"
+                onClick={() => {
+                  setCountdown(preset.seconds);
+                  if (timerSplitMode === 'custom') {
+                    setStep2Seconds(preset.seconds);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] hover:border-[#0088CC] text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors"
+              >
+                {preset.label}
+              </button>
+            ))}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-2 text-xs font-medium">
-            <span>Seconds:</span>
-            <input
-              type="number"
-              min={0}
-              max={60}
-              value={countdown}
-              onChange={(e) => setCountdown(Number(e.target.value))}
-              className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] font-mono text-sm"
-            />
-          </label>
-          <label className="inline-flex items-center gap-1.5 text-xs">
-            <input
-              type="checkbox"
-              checked={autoRedirect}
-              onChange={(e) => setAutoRedirect(e.target.checked)}
-            />
-            <span>Auto-open link after countdown</span>
-          </label>
-          <button
-            type="button"
-            disabled={savingTimer}
-            onClick={() => void handleSavePreLinkTimer()}
-            className="px-4 py-2 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-semibold whitespace-nowrap"
-          >
-            {savingTimer ? 'Saving...' : 'Save Timer'}
-          </button>
+        {/* Scroll Condition + Fallback URL + Save */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
+          <div className="space-y-2">
+            {step2Enabled && (
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-amber-500/30 bg-amber-50/70 dark:bg-amber-500/10 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={requireScroll}
+                  onChange={(e) => setRequireScroll(e.target.checked)}
+                  className="mt-0.5 accent-amber-600"
+                />
+                <span>
+                  <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1">
+                    <ArrowDownUp className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" />
+                    តម្រូវឱ្យ User អូសចុះឡើង (Scroll Down / Up) ទើបនាទីដើរ
+                  </span>
+                  <span className="block text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                    ប្រសិនបើ User មិនអូសមើលការផ្សព្វផ្សាយចុះឡើងដូចមនុស្សពិតទេ នាទីនឹងផ្អាកដោយស្វ័យប្រវត្តិ។
+                  </span>
+                </span>
+              </label>
+            )}
+
+            <label className="inline-flex items-center gap-2 px-1 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoRedirect}
+                onChange={(e) => setAutoRedirect(e.target.checked)}
+                className="accent-[#0088CC]"
+              />
+              <span>Auto-advance / Auto-open link after Step 1 countdown finishes</span>
+            </label>
+          </div>
+
+          <div className="space-y-2.5">
+            {step2Enabled && (
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-[#0088CC] dark:text-[#2AABEE]" />
+                  Fallback Step 2 Ad Website URL (ជម្រើសបន្ថែម)
+                </span>
+                <input
+                  type="url"
+                  value={step2FallbackUrl}
+                  onChange={(e) => setStep2FallbackUrl(e.target.value)}
+                  placeholder="https://your-ad-landing-page.com (ប្រើពេលគ្មាន Ad URL)"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-xs"
+                />
+              </label>
+            )}
+
+            <div className="flex items-center justify-end gap-3">
+              {timerSavedNotice && (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="w-4 h-4" />
+                  បានរក្សាទុក!
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={savingTimer}
+                onClick={() => void handleSavePreLinkTimer()}
+                className="px-5 py-2.5 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-semibold whitespace-nowrap shadow-sm transition-colors"
+              >
+                {savingTimer ? 'កំពុងរក្សាទុក...' : 'រក្សាទុកការកំណត់ Timer'}
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 

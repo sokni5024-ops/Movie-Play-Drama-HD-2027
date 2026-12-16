@@ -142,8 +142,13 @@ export async function saveChannelSettings(settings: ChannelSettings): Promise<vo
       subscriberCountLabel: (settings.subscriberCountLabel || '').trim().slice(0, 40),
       supportLink: (settings.supportLink || '').trim().slice(0, 500),
       supportQrUrl: (settings.supportQrUrl || '').slice(0, 450000),
-      preLinkCountdownSeconds: Math.max(0, Math.min(60, Number(settings.preLinkCountdownSeconds) || 0)),
+      preLinkCountdownSeconds: Math.max(0, Math.min(600, Math.floor(Number(settings.preLinkCountdownSeconds) || 0))),
       autoRedirectAfterCountdown: Boolean(settings.autoRedirectAfterCountdown),
+      preLinkStep2Enabled: settings.preLinkStep2Enabled !== false,
+      preLinkTimerSplitMode: settings.preLinkTimerSplitMode === 'custom' ? 'custom' : 'auto_50_50',
+      preLinkStep2Seconds: Math.max(0, Math.min(600, Math.floor(Number(settings.preLinkStep2Seconds ?? 10) || 0))),
+      preLinkRequireScroll: settings.preLinkRequireScroll !== false,
+      preLinkStep2FallbackUrl: (settings.preLinkStep2FallbackUrl || '').trim().slice(0, 1000),
       dailyVipPrice: Math.max(0, Number(settings.dailyVipPrice) || 0),
       dailyVipCurrency: (settings.dailyVipCurrency || 'USD').trim().slice(0, 12),
       dailyVipDurationHours: Math.max(1, Math.min(720, Number(settings.dailyVipDurationHours) || 24)),
@@ -805,9 +810,48 @@ export async function deleteVipPass(vipCode: string): Promise<void> {
 }
 
 // ==================== GOLD COIN WALLET, REFERRALS & VIDEO UNLOCK ====================
+const WALLET_CACHE_PREFIX = 'cinestream_wallet_cache_v1_';
+
 function normalizeWalletCode(raw: string | undefined | null): string {
   const cleaned = (raw || '').trim().toUpperCase();
   return /^[A-Z0-9-]{4,40}$/.test(cleaned) ? cleaned : '';
+}
+
+function isOfflineFirestoreError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String((error as { code?: unknown }).code || '').toLowerCase() : '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' ||
+    msg.includes('client is offline') ||
+    msg.includes('offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('could not reach cloud firestore')
+  );
+}
+
+export function readCachedWallet(walletCode: string): UserWallet | null {
+  const code = normalizeWalletCode(walletCode);
+  if (!code || typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${WALLET_CACHE_PREFIX}${code}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserWallet;
+    if (!parsed || parsed.walletCode !== code) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedWallet(wallet: UserWallet | null): void {
+  if (!wallet || !wallet.walletCode || typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`${WALLET_CACHE_PREFIX}${wallet.walletCode}`, JSON.stringify(wallet));
+  } catch {
+    // Ignore storage quota / privacy errors
+  }
 }
 
 export function subscribeUserWallet(
@@ -820,7 +864,6 @@ export function subscribeUserWallet(
     onData(null);
     return () => {};
   }
-  const path = `wallets/${code}`;
   return onSnapshot(
     doc(db, 'wallets', code),
     (snap) => {
@@ -828,10 +871,17 @@ export function subscribeUserWallet(
       if (!snap.exists()) {
         onData(null);
       } else {
-        onData({ id: snap.id, ...(snap.data() as Omit<UserWallet, 'id'>) });
+        const nextWallet = { id: snap.id, ...(snap.data() as Omit<UserWallet, 'id'>) };
+        writeCachedWallet(nextWallet);
+        onData(nextWallet);
       }
     },
     (error) => {
+      if (isOfflineFirestoreError(error)) {
+        const cached = readCachedWallet(code);
+        if (cached) onData(cached);
+        return;
+      }
       onError?.(error instanceof Error ? error : new Error(String(error)));
     }
   );
@@ -845,7 +895,9 @@ export async function lookupWalletByCode(rawCode: string): Promise<UserWallet | 
     const snap = await getDoc(doc(db, 'wallets', code));
     trackFirestoreOps({ reads: 1 });
     if (!snap.exists()) return null;
-    return { id: snap.id, ...(snap.data() as Omit<UserWallet, 'id'>) };
+    const found = { id: snap.id, ...(snap.data() as Omit<UserWallet, 'id'>) };
+    writeCachedWallet(found);
+    return found;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -856,120 +908,140 @@ export async function ensureUserWalletAndClaimReferral(params: {
   deviceId: string;
   referrerCode?: string | null;
   settings: ChannelSettings;
-}): Promise<{ wallet: UserWallet | null; referralAwarded: boolean; welcomeCoins: number }> {
+}): Promise<{
+  wallet: UserWallet | null;
+  referralAwarded: boolean;
+  welcomeCoins: number;
+  offline: boolean;
+}> {
   const code = normalizeWalletCode(params.walletCode);
-  if (!code) return { wallet: null, referralAwarded: false, welcomeCoins: 0 };
+  if (!code) return { wallet: null, referralAwarded: false, welcomeCoins: 0, offline: false };
 
   const refCode = normalizeWalletCode(params.referrerCode);
   const referralEnabled = params.settings.referralEnabled !== false;
   const rewardCoins = Math.max(0, Math.floor(Number(params.settings.referralRewardCoins ?? 10) || 0));
   const welcomeCoins = Math.max(0, Math.floor(Number(params.settings.referralWelcomeCoins ?? 0) || 0));
 
-  const walletRef = doc(db, 'wallets', code);
-  const existingSnap = await getDoc(walletRef);
-  trackFirestoreOps({ reads: 1 });
+  try {
+    const walletRef = doc(db, 'wallets', code);
+    const existingSnap = await getDoc(walletRef);
+    trackFirestoreOps({ reads: 1 });
 
-  let canClaimReferral = false;
-  let referrerWallet: UserWallet | null = null;
+    let canClaimReferral = false;
+    let referrerWallet: UserWallet | null = null;
 
-  if (referralEnabled && refCode && refCode !== code) {
-    const [existingRefClaim, referrerSnap] = await Promise.all([
-      getDoc(doc(db, 'referrals', params.deviceId)),
-      getDoc(doc(db, 'wallets', refCode)),
-    ]);
-    trackFirestoreOps({ reads: 2 });
-    if (!existingRefClaim.exists() && referrerSnap.exists()) {
-      const refData = referrerSnap.data() as Omit<UserWallet, 'id'>;
-      // Block self-referral even if walletCode differs on same device
-      if (refData.deviceId !== params.deviceId) {
-        canClaimReferral = true;
-        referrerWallet = { id: referrerSnap.id, ...refData };
+    if (referralEnabled && refCode && refCode !== code) {
+      const [existingRefClaim, referrerSnap] = await Promise.all([
+        getDoc(doc(db, 'referrals', params.deviceId)),
+        getDoc(doc(db, 'wallets', refCode)),
+      ]);
+      trackFirestoreOps({ reads: 2 });
+      if (!existingRefClaim.exists() && referrerSnap.exists()) {
+        const refData = referrerSnap.data() as Omit<UserWallet, 'id'>;
+        // Block self-referral even if walletCode differs on same device
+        if (refData.deviceId !== params.deviceId) {
+          canClaimReferral = true;
+          referrerWallet = { id: referrerSnap.id, ...refData };
+        }
       }
     }
-  }
 
-  const nowMs = Date.now();
-  const batch = writeBatch(db);
-  let writeOps = 0;
-  let appliedWelcome = 0;
+    const nowMs = Date.now();
+    const batch = writeBatch(db);
+    let writeOps = 0;
+    let appliedWelcome = 0;
 
-  if (!existingSnap.exists()) {
-    const initialBalance = canClaimReferral ? welcomeCoins : 0;
-    appliedWelcome = initialBalance;
-    const initialTransactions: CoinTransaction[] =
-      initialBalance > 0
-        ? [
-            {
-              id: generateDocumentId('tx'),
-              type: 'welcome_bonus',
-              amount: initialBalance,
-              title: `Welcome Bonus from ${refCode}`,
-              createdAtMs: nowMs,
-            },
-          ]
-        : [];
+    if (!existingSnap.exists()) {
+      const initialBalance = canClaimReferral ? welcomeCoins : 0;
+      appliedWelcome = initialBalance;
+      const initialTransactions: CoinTransaction[] =
+        initialBalance > 0
+          ? [
+              {
+                id: generateDocumentId('tx'),
+                type: 'welcome_bonus',
+                amount: initialBalance,
+                title: `Welcome Bonus from ${refCode}`,
+                createdAtMs: nowMs,
+              },
+            ]
+          : [];
 
-    batch.set(walletRef, {
-      walletCode: code,
-      deviceId: params.deviceId,
-      balance: initialBalance,
-      totalEarned: initialBalance,
-      totalSpent: 0,
-      referralCount: 0,
-      referredByCode: canClaimReferral ? refCode : '',
-      unlockedItems: [],
-      recentTransactions: initialTransactions,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    writeOps++;
-  }
+      batch.set(walletRef, {
+        walletCode: code,
+        deviceId: params.deviceId,
+        balance: initialBalance,
+        totalEarned: initialBalance,
+        totalSpent: 0,
+        referralCount: 0,
+        referredByCode: canClaimReferral ? refCode : '',
+        unlockedItems: [],
+        recentTransactions: initialTransactions,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      writeOps++;
+    }
 
-  if (canClaimReferral && referrerWallet) {
-    const referralDocRef = doc(db, 'referrals', params.deviceId);
-    batch.set(referralDocRef, {
-      referredDeviceId: params.deviceId,
-      referredWalletCode: code,
-      referrerWalletCode: refCode,
-      rewardCoins,
-      welcomeCoins,
-      createdAt: serverTimestamp(),
-    });
-    writeOps++;
+    if (canClaimReferral && referrerWallet) {
+      const referralDocRef = doc(db, 'referrals', params.deviceId);
+      batch.set(referralDocRef, {
+        referredDeviceId: params.deviceId,
+        referredWalletCode: code,
+        referrerWalletCode: refCode,
+        rewardCoins,
+        welcomeCoins,
+        createdAt: serverTimestamp(),
+      });
+      writeOps++;
 
-    const inviterTx: CoinTransaction = {
-      id: generateDocumentId('tx'),
-      type: 'referral_reward',
-      amount: rewardCoins,
-      title: `Invited Friend (${code})`,
-      createdAtMs: nowMs,
-    };
-    const nextInviterTransactions = [inviterTx, ...(referrerWallet.recentTransactions || [])].slice(0, 50);
+      const inviterTx: CoinTransaction = {
+        id: generateDocumentId('tx'),
+        type: 'referral_reward',
+        amount: rewardCoins,
+        title: `Invited Friend (${code})`,
+        createdAtMs: nowMs,
+      };
+      const nextInviterTransactions = [inviterTx, ...(referrerWallet.recentTransactions || [])].slice(0, 50);
 
-    batch.update(doc(db, 'wallets', refCode), {
-      balance: (referrerWallet.balance || 0) + rewardCoins,
-      totalEarned: (referrerWallet.totalEarned || 0) + rewardCoins,
-      referralCount: (referrerWallet.referralCount || 0) + 1,
-      recentTransactions: nextInviterTransactions,
-      updatedAt: serverTimestamp(),
-    });
-    writeOps++;
-  }
+      batch.update(doc(db, 'wallets', refCode), {
+        balance: (referrerWallet.balance || 0) + rewardCoins,
+        totalEarned: (referrerWallet.totalEarned || 0) + rewardCoins,
+        referralCount: (referrerWallet.referralCount || 0) + 1,
+        recentTransactions: nextInviterTransactions,
+        updatedAt: serverTimestamp(),
+      });
+      writeOps++;
+    }
 
-  if (writeOps > 0) {
-    await batch.commit();
-    trackFirestoreOps({ writes: writeOps });
-  }
+    if (writeOps > 0) {
+      await batch.commit();
+      trackFirestoreOps({ writes: writeOps });
+    }
 
-  const latestSnap = await getDoc(walletRef);
-  trackFirestoreOps({ reads: 1 });
-  return {
-    wallet: latestSnap.exists()
+    const latestSnap = await getDoc(walletRef);
+    trackFirestoreOps({ reads: 1 });
+    const resolvedWallet = latestSnap.exists()
       ? ({ id: latestSnap.id, ...(latestSnap.data() as Omit<UserWallet, 'id'>) } as UserWallet)
-      : null,
-    referralAwarded: canClaimReferral,
-    welcomeCoins: appliedWelcome,
-  };
+      : null;
+    if (resolvedWallet) writeCachedWallet(resolvedWallet);
+    return {
+      wallet: resolvedWallet,
+      referralAwarded: canClaimReferral,
+      welcomeCoins: appliedWelcome,
+      offline: false,
+    };
+  } catch (error) {
+    if (isOfflineFirestoreError(error)) {
+      return {
+        wallet: readCachedWallet(code),
+        referralAwarded: false,
+        welcomeCoins: 0,
+        offline: true,
+      };
+    }
+    throw error;
+  }
 }
 
 export async function unlockVideoWithCoins(params: {
@@ -1009,13 +1081,15 @@ export async function unlockVideoWithCoins(params: {
       updatedAt: serverTimestamp(),
     });
     trackFirestoreOps({ writes: 1 });
-    return {
+    const updatedWallet: UserWallet = {
       ...params.wallet,
       balance: nextBalance,
       totalSpent: nextTotalSpent,
       unlockedItems: nextUnlocked,
       recentTransactions: nextTransactions,
     };
+    writeCachedWallet(updatedWallet);
+    return updatedWallet;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

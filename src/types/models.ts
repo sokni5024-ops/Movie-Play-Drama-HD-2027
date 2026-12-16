@@ -160,6 +160,8 @@ export interface CoinDiscountEventConfig {
   recommendedMaxPercent: number; // 5 .. 90
 }
 
+export type PreLinkTimerSplitMode = 'auto_50_50' | 'custom';
+
 export interface ChannelSettings {
   channelName: string;
   channelHandle: string;
@@ -170,6 +172,11 @@ export interface ChannelSettings {
   supportQrUrl?: string;
   preLinkCountdownSeconds: number;
   autoRedirectAfterCountdown?: boolean;
+  preLinkStep2Enabled?: boolean;
+  preLinkTimerSplitMode?: PreLinkTimerSplitMode;
+  preLinkStep2Seconds?: number;
+  preLinkRequireScroll?: boolean;
+  preLinkStep2FallbackUrl?: string;
   dailyVipPrice: number;
   dailyVipCurrency?: string;
   dailyVipDurationHours?: number;

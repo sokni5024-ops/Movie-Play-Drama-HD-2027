@@ -1,6 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import { browserLocalPersistence, getAuth, GoogleAuthProvider, setPersistence } from 'firebase/auth';
-import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import appletConfig from '../../firebase-applet-config.json';
 
 interface ResolvedFirebaseConfig {
@@ -68,12 +75,29 @@ export const ACTIVE_FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const ACTIVE_FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
 
 const app = initializeApp(firebaseConfig);
-const firestoreSettings = {
-  experimentalAutoDetectLongPolling: true,
-};
-export const db = firebaseConfig.firestoreDatabaseId
-  ? initializeFirestore(app, firestoreSettings, firebaseConfig.firestoreDatabaseId)
-  : initializeFirestore(app, firestoreSettings);
+
+function createResilientFirestore(): Firestore {
+  const dbId = firebaseConfig.firestoreDatabaseId;
+  try {
+    const persistentSettings = {
+      experimentalForceLongPolling: true,
+      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+    };
+    return dbId
+      ? initializeFirestore(app, persistentSettings, dbId)
+      : initializeFirestore(app, persistentSettings);
+  } catch {
+    // Fallback to memory cache if IndexedDB is blocked (e.g. private browsing / strict iframe)
+    const fallbackSettings = {
+      experimentalForceLongPolling: true,
+    };
+    return dbId
+      ? initializeFirestore(app, fallbackSettings, dbId)
+      : initializeFirestore(app, fallbackSettings);
+  }
+}
+
+export const db = createResilientFirestore();
 export const auth = getAuth(app);
 void setPersistence(auth, browserLocalPersistence).catch(() => {
   // Fallback cleanly if storage is restricted in private browsing
@@ -134,6 +158,9 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await getDocFromServer(doc(db, 'test', 'connection'));
@@ -148,9 +175,6 @@ export async function testConnection(): Promise<boolean> {
       if (attempt === 0) {
         await new Promise((r) => setTimeout(r, 1500));
         continue;
-      }
-      if (typeof navigator === 'undefined' || navigator.onLine) {
-        console.warn('Firestore connection check timed out; long-polling fallback will retry automatically.');
       }
       return false;
     }
