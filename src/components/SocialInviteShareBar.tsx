@@ -18,9 +18,9 @@ export function buildInviteShareText(params: {
 }): string {
   const { channelName, welcomeCoins = 0, coinLabel } = params;
   if (welcomeCoins > 0) {
-    return `ទស្សនារឿងថ្មីៗ Full HD នៅ ${channelName}! ចុចតាមតំណនេះដើម្បីទទួលបាន +${welcomeCoins} ${coinLabel} ដោយឥតគិតថ្លៃ៖`;
+    return `ទស្សនារឿងថ្មីៗ Full HD និងទទួលការ Update រឿងថ្មីៗរៀងរាល់ថ្ងៃនៅ ${channelName}! ចុចតាមតំណនេះដើម្បីទទួលបាន +${welcomeCoins} ${coinLabel} ហ្វ្រី៖`;
   }
-  return `ទស្សនារឿងថ្មីៗ និងរឿងភាគ Full HD នៅ ${channelName} ដោយឥតគិតថ្លៃ៖`;
+  return `ទស្សនារឿងថ្មីៗ រឿងភាគ Full HD និងទទួលការ Update រឿងថ្មីៗដោយស្វ័យប្រវត្តិនៅ ${channelName}៖`;
 }
 
 export const SocialInviteShareBar: React.FC<SocialInviteShareBarProps> = ({

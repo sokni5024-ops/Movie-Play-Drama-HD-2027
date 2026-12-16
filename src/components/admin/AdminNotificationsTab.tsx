@@ -62,7 +62,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
                 User Notification Bell
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Pushes instant unread badge alerts to every channel visitor.
+                Pushes instant live alerts to every visitor (old, new, and chained Invite/Share links).
               </p>
             </div>
           </div>
@@ -74,8 +74,9 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
               className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
             >
               <option value="announcement">Channel Announcement</option>
-              <option value="new_movie">New Movie Alert</option>
-              <option value="new_episode">New Episode Alert</option>
+              <option value="new_movie">New Movie Alert (រឿងថ្មី)</option>
+              <option value="new_episode">New Episode Alert (ភាគថ្មី)</option>
+              <option value="movie_update">Movie Update Alert (Update រឿង)</option>
               <option value="vip_promo">VIP Promotion</option>
             </select>
             <select

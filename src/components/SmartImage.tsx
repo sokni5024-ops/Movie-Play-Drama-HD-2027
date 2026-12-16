@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Film } from 'lucide-react';
-import { sanitizeImageSrc } from '../lib/imageUtils';
+import { getImageFallbackCandidates } from '../lib/imageUtils';
 
 interface SmartImageProps {
   src?: string;
@@ -17,10 +17,17 @@ export const SmartImage: React.FC<SmartImageProps> = ({
   fallbackLabel,
   aspectClass = 'aspect-video',
 }) => {
-  const [failed, setFailed] = useState(false);
-  const safeSrc = sanitizeImageSrc(src);
+  const candidates = useMemo(() => getImageFallbackCandidates(src), [src]);
+  const [attemptIdx, setAttemptIdx] = useState(0);
 
-  if (!safeSrc || failed) {
+  // Critical fix: reset retry state whenever src changes (e.g. while pasting/updating thumbnail links)
+  useEffect(() => {
+    setAttemptIdx(0);
+  }, [src]);
+
+  const activeSrc = candidates[attemptIdx] || '';
+
+  if (!activeSrc) {
     return (
       <div
         className={`flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-slate-200 to-slate-300 dark:from-[#1B2735] dark:to-[#121B26] text-slate-500 dark:text-slate-400 select-none ${aspectClass} ${className}`}
@@ -37,11 +44,14 @@ export const SmartImage: React.FC<SmartImageProps> = ({
 
   return (
     <img
-      src={safeSrc}
+      src={activeSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       loading="lazy"
-      onError={() => setFailed(true)}
+      draggable={false}
+      onError={() => {
+        setAttemptIdx((prev) => prev + 1);
+      }}
       className={className}
     />
   );

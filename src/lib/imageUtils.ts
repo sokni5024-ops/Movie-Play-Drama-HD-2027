@@ -132,11 +132,83 @@ export function resolvePromoVideoMedia(promo: {
 }
 
 
+export function extractGoogleDriveFileId(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const url = new URL(trimmed);
+    const host = url.hostname.replace(/^www\./i, '').toLowerCase();
+    if (host === 'drive.google.com' || host === 'docs.google.com') {
+      const pathMatch = url.pathname.match(/\/(?:file\/d|d)\/([a-zA-Z0-9_-]{10,})/);
+      if (pathMatch?.[1]) return pathMatch[1];
+      const qId = url.searchParams.get('id');
+      if (qId && /^[a-zA-Z0-9_-]{10,}$/.test(qId)) return qId;
+    }
+    if (host === 'lh3.googleusercontent.com') {
+      const m = url.pathname.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+      if (m?.[1]) return m[1];
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function normalizeDirectImageUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/')) return trimmed;
+
+  // 1. Google Drive file share/view/open/uc URLs -> direct high-res thumbnail URL
+  const driveId = extractGoogleDriveFileId(trimmed);
+  if (driveId) {
+    return `https://drive.google.com/thumbnail?id=${driveId}&sz=w1200`;
+  }
+
+  // 2. YouTube video URLs -> direct thumbnail
+  const ytId = extractYouTubeVideoId(trimmed);
+  if (ytId) {
+    return `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+  }
+
+  try {
+    const url = new URL(trimmed);
+    const host = url.hostname.replace(/^www\./i, '').toLowerCase();
+
+    // 3. Dropbox share links -> direct raw image
+    if (host === 'dropbox.com' || host === 'dl.dropboxusercontent.com') {
+      url.searchParams.delete('dl');
+      url.searchParams.set('raw', '1');
+      return url.toString();
+    }
+
+    // 4. Imgur page URL (imgur.com/AbCdEfG) -> direct image (i.imgur.com/AbCdEfG.jpg)
+    if (host === 'imgur.com' || host === 'm.imgur.com') {
+      const parts = url.pathname.split('/').filter(Boolean);
+      if (parts.length === 1 && /^[a-zA-Z0-9]{5,12}$/.test(parts[0])) {
+        return `https://i.imgur.com/${parts[0]}.jpg`;
+      }
+    }
+
+    // 5. GitHub blob URL -> raw.githubusercontent.com
+    if (host === 'github.com' && url.pathname.includes('/blob/')) {
+      return trimmed
+        .replace('https://github.com/', 'https://raw.githubusercontent.com/')
+        .replace('/blob/', '/');
+    }
+
+    return url.toString();
+  } catch {
+    return trimmed;
+  }
+}
+
 export function sanitizeImageSrc(raw: string | undefined | null): string {
   if (!raw) return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (trimmed.startsWith('/src/assets/')) return trimmed;
+  if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) return trimmed;
   if (trimmed.startsWith('data:image/')) {
     const allowedPrefixes = [
       'data:image/jpeg;base64,',
@@ -150,7 +222,48 @@ export function sanitizeImageSrc(raw: string | undefined | null): string {
     }
     return '';
   }
-  return sanitizeExternalUrl(trimmed);
+  const safeUrl = sanitizeExternalUrl(trimmed);
+  if (!safeUrl) return '';
+  return normalizeDirectImageUrl(safeUrl);
+}
+
+/**
+ * Returns an ordered list of direct renderable URLs for resilient thumbnail display
+ * (especially helpful for Google Drive / Google User Content / Imgur links).
+ */
+export function getImageFallbackCandidates(raw: string | undefined | null): string[] {
+  if (!raw) return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const primary = sanitizeImageSrc(trimmed);
+  if (!primary) return [];
+
+  const candidates: string[] = [primary];
+  const driveId = extractGoogleDriveFileId(trimmed) || extractGoogleDriveFileId(primary);
+  if (driveId) {
+    const extras = [
+      `https://drive.google.com/thumbnail?id=${driveId}&sz=w1200`,
+      `https://lh3.googleusercontent.com/d/${driveId}=w1200`,
+      `https://drive.google.com/uc?export=view&id=${driveId}`,
+    ];
+    for (const u of extras) {
+      if (!candidates.includes(u)) candidates.push(u);
+    }
+  }
+
+  // If Imgur normalized to .jpg, also allow .png and .webp fallback
+  if (/^https:\/\/i\.imgur\.com\/[a-zA-Z0-9]+\.jpg$/i.test(primary)) {
+    const base = primary.slice(0, -4);
+    candidates.push(`${base}.png`, `${base}.webp`);
+  }
+
+  // Keep raw external URL as final fallback if normalization changed it
+  const rawSafe = sanitizeExternalUrl(trimmed);
+  if (rawSafe && !candidates.includes(rawSafe)) {
+    candidates.push(rawSafe);
+  }
+
+  return candidates;
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {

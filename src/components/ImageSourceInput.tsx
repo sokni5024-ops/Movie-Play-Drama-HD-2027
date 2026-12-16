@@ -1,6 +1,10 @@
-import React, { useRef, useState } from 'react';
-import { Image as ImageIcon, Link2, Upload, X } from 'lucide-react';
-import { compressImageFileForFirestore, sanitizeImageSrc } from '../lib/imageUtils';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Image as ImageIcon, Link2, Upload, X } from 'lucide-react';
+import {
+  compressImageFileForFirestore,
+  getImageFallbackCandidates,
+  sanitizeImageSrc,
+} from '../lib/imageUtils';
 import { formatBytes } from '../lib/quotaGuard';
 
 interface ImageSourceInputProps {
@@ -30,6 +34,18 @@ export const ImageSourceInput: React.FC<ImageSourceInputProps> = ({
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [previewIdx, setPreviewIdx] = useState(0);
+  const [previewLoaded, setPreviewLoaded] = useState(false);
+
+  const candidates = useMemo(() => getImageFallbackCandidates(value), [value]);
+
+  useEffect(() => {
+    setPreviewIdx(0);
+    setPreviewLoaded(false);
+  }, [value]);
+
+  const activePreview = candidates[previewIdx] || '';
+  const allCandidatesFailed = candidates.length > 0 && previewIdx >= candidates.length;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -53,7 +69,23 @@ export const ImageSourceInput: React.FC<ImageSourceInputProps> = ({
     }
   };
 
-  const safePreview = sanitizeImageSrc(value);
+  const handleUrlInputChange = (rawText: string) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      onChange('');
+      return;
+    }
+    // Auto-convert Google Drive / Dropbox / Imgur / YouTube links on paste so thumbnail always works
+    const normalized = sanitizeImageSrc(trimmed);
+    if (normalized && normalized !== trimmed && /^https?:\/\//i.test(trimmed)) {
+      onChange(normalized);
+      setStatusMsg('បានបំប្លែង Link រូបភាពដោយស្វ័យប្រវត្តិ (Auto-converted Direct Thumbnail URL)');
+    } else {
+      onChange(rawText);
+    }
+  };
 
   return (
     <div className="space-y-2">
@@ -83,12 +115,8 @@ export const ImageSourceInput: React.FC<ImageSourceInputProps> = ({
               type="text"
               value={value.startsWith('data:image/') ? '[Uploaded Base64 Image]' : value}
               disabled={disabled || value.startsWith('data:image/')}
-              onChange={(e) => {
-                setErrorMsg(null);
-                setStatusMsg(null);
-                onChange(e.target.value);
-              }}
-              placeholder="Paste Direct Image URL (.jpg, .png, .webp, .gif)"
+              onChange={(e) => handleUrlInputChange(e.target.value)}
+              placeholder="Paste Direct Image URL, Google Drive, Imgur, Dropbox, ឬ YouTube link..."
               className="w-full pl-9 pr-3 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2AABEE]/40 disabled:opacity-60"
             />
           </div>
@@ -123,21 +151,41 @@ export const ImageSourceInput: React.FC<ImageSourceInputProps> = ({
       {statusMsg && <p className="text-xs text-emerald-600 dark:text-emerald-400">{statusMsg}</p>}
       {errorMsg && <p className="text-xs text-rose-600 dark:text-rose-400">{errorMsg}</p>}
 
-      {safePreview && (
+      {candidates.length > 0 && (
         <div className="mt-2 rounded-xl overflow-hidden border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#0E1621] max-w-xs">
-          <img
-            src={safePreview}
-            alt={label}
-            referrerPolicy="no-referrer"
-            className="w-full max-h-40 object-contain"
-          />
-          <div className="px-3 py-1.5 text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 border-t border-slate-200 dark:border-white/10">
-            <ImageIcon className="w-3.5 h-3.5" />
-            <span>
+          {activePreview ? (
+            <img
+              src={activePreview}
+              alt={label}
+              referrerPolicy="no-referrer"
+              onLoad={() => setPreviewLoaded(true)}
+              onError={() => {
+                setPreviewLoaded(false);
+                setPreviewIdx((prev) => prev + 1);
+              }}
+              className="w-full max-h-44 object-contain bg-slate-900/5 dark:bg-black/20"
+            />
+          ) : allCandidatesFailed ? (
+            <div className="p-3 text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2 bg-amber-500/10">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                រូបភាពពី Link នេះមិនអាចផ្ទុកបានទេ (ប្រសិនបើជា Google Drive សូមបើកសិទ្ធិ "Anyone with the link" ឬចុច Upload Image)។
+              </span>
+            </div>
+          ) : null}
+          <div className="px-3 py-1.5 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1.5 border-t border-slate-200 dark:border-white/10">
+            <span className="inline-flex items-center gap-1.5">
+              <ImageIcon className="w-3.5 h-3.5" />
               {value.startsWith('data:image/')
                 ? `Firestore Base64 · ${formatBytes(value.length)}`
-                : 'External Direct URL'}
+                : 'Auto-Resolved Direct Thumbnail'}
             </span>
+            {previewLoaded && (
+              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
+                <CheckCircle2 className="w-3 h-3" />
+                OK
+              </span>
+            )}
           </div>
         </div>
       )}

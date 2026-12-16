@@ -6,7 +6,7 @@ export type AdPlacement = 'pre_link' | 'top_banner' | 'in_feed' | 'sticky_bottom
 export type AdCssAnimation = 'none' | 'subtle_pulse' | 'float' | 'shimmer';
 export type SponsorTier = 'platinum' | 'gold' | 'silver' | 'partner';
 export type PromoPlacement = 'pre_link' | 'in_feed' | 'both';
-export type AnnouncementKind = 'new_movie' | 'new_episode' | 'announcement' | 'vip_promo';
+export type AnnouncementKind = 'new_movie' | 'new_episode' | 'movie_update' | 'announcement' | 'vip_promo';
 export type VipPlanType = 'daily' | 'monthly';
 export type VipRequestStatus = 'pending' | 'approved' | 'rejected';
 export type BackupFrequency = 'daily' | 'every_3_days' | 'weekly';
@@ -51,7 +51,9 @@ export interface AdItem {
   id: string;
   title: string;
   imageUrl?: string;
+  imagePool?: string[];
   targetUrl: string;
+  linkPool?: string[];
   ctaText?: string;
   sizePreset: AdSizePreset;
   customWidth?: number;
@@ -62,6 +64,7 @@ export interface AdItem {
   isActive: boolean;
   startDate?: string;
   endDate?: string;
+  requiresHumanVerify?: boolean;
   clicks: number;
   createdAt?: Timestamp | number | string;
   updatedAt?: Timestamp | number | string;
@@ -73,7 +76,9 @@ export interface SponsorItem {
   tagline?: string;
   tier: SponsorTier;
   imageUrl?: string;
+  imagePool?: string[];
   targetUrl: string;
+  linkPool?: string[];
   sizePreset: AdSizePreset;
   customWidth?: number;
   customHeight?: number;
@@ -196,6 +201,162 @@ export interface CoinDiscountEventConfig {
 }
 
 export type PreLinkTimerSplitMode = 'auto_50_50' | 'custom';
+export type PreLinkHumanVerifyMode = 'auto_detect' | 'always_require' | 'off';
+export type HumanVerifyGuidePreset =
+  | 'character_guide'
+  | 'character_robot'
+  | 'character_detective'
+  | 'symbol_pointer'
+  | 'symbol_shield'
+  | 'symbol_target'
+  | 'custom_symbol'
+  | 'custom_image';
+
+export interface HumanVerifyGuideConfig {
+  enabled: boolean;
+  preset: HumanVerifyGuidePreset;
+  customSymbol?: string;
+  customImageUrl?: string;
+  khmerHeadline: string;
+  khmerCondition: string;
+  englishHeadline: string;
+  englishCondition: string;
+}
+
+export interface AntiFraudConfig {
+  enabled: boolean;
+  blockSameFingerprint: boolean;
+  blockSameIp: boolean;
+  blockVpnProxy: boolean;
+  blockVpsDatacenter: boolean;
+  blockBotHeadless: boolean;
+  autoWarnOnFraud: boolean;
+  maxWarningsBeforeBlock: number;
+  defaultWarningMessage: string;
+}
+
+export interface ContentProtectionConfig {
+  enabled: boolean;
+  blockDownloadTools: boolean;
+  blockScreenCapture: boolean;
+  blockAdBypass: boolean;
+  useProtectedPlayer: boolean;
+  dynamicWatermarkEnabled: boolean;
+  notifyAdminOnViolation: boolean;
+  notifyUserWarning: boolean;
+  autoLockAfterViolations: number;
+  warningMessage: string;
+}
+
+export type AdRotationMode = 'random' | 'sequential';
+
+export interface AdRotationConfig {
+  enabled: boolean;
+  intervalMinutes: number;
+  mode: AdRotationMode;
+  applyToAds: boolean;
+  applyToSponsors: boolean;
+  applyToDistroKid: boolean;
+  rotateImages: boolean;
+  rotateLinks: boolean;
+}
+
+export type AnnualDiscountMode = 'recommended_auto' | 'random_range' | 'custom_percent';
+
+export interface AnnualSubscriptionDiscountConfig {
+  enabled: boolean;
+  title: string;
+  discountMode: AnnualDiscountMode;
+  customPercent: number; // 1 .. 90
+  randomMinPercent: number; // 5 .. 80
+  randomMaxPercent: number; // 5 .. 90
+  durationHours: number; // 1 .. 744 (default 24h from Dec 31 12:00 PM)
+  eventMonth: number; // 1 .. 12 (default 12)
+  eventDay: number; // 1 .. 31 (default 31)
+  eventHour: number; // 0 .. 23 (default 12 = 12:00 PM noon)
+  eventMinute: number; // 0 .. 59 (default 0)
+  randomSeed: number;
+}
+
+export interface AnnualCoinGiveawayConfig {
+  enabled: boolean;
+  title: string;
+  totalPoolCoins: number; // total Gold Coins deposited for the annual random split
+  winnerCount: number; // number of randomly selected users
+  minCoinsPerWinner: number; // minimum coins each winner receives (>= 1)
+  eventMonth: number; // default 12
+  eventDay: number; // default 31
+  eventHour: number; // default 12 (12:00 PM noon)
+  eventMinute: number; // default 0
+  autoRunOnOpen: boolean;
+  messageTemplate: string;
+}
+
+export type CommunityPostStatus = 'pending_review' | 'approved' | 'rejected' | 'blocked_18plus';
+
+export interface CommunityPost {
+  id: string;
+  title: string;
+  khmerTitle?: string;
+  description?: string;
+  thumbnail?: string;
+  category: string;
+  videoUrl: string;
+  provider: VideoProvider;
+  userAdUrl?: string;
+  userAdTitle?: string;
+  userAdClicks: number;
+  authorWalletCode: string;
+  authorShortCode: string;
+  authorDeviceId: string;
+  postDateKey: string; // YYYY-MM-DD
+  status: CommunityPostStatus;
+  reviewEligibleAtMs: number; // createdAtMs + 60 min auto-approve threshold
+  isAdultBlocked: boolean;
+  adultBlockReason?: string;
+  adminNote?: string;
+  views: number;
+  createdAt?: Timestamp | number | string;
+  updatedAt?: Timestamp | number | string;
+}
+
+export type CoinTransferSource = 'admin_direct' | 'annual_giveaway';
+export type CoinTransferStatus = 'pending_claim' | 'claimed' | 'cancelled';
+
+export interface CoinTransferItem {
+  id: string;
+  recipientShortCode: string;
+  recipientWalletCode: string;
+  amount: number;
+  source: CoinTransferSource;
+  title: string;
+  message: string;
+  roundYear?: number;
+  status: CoinTransferStatus;
+  claimedAtMs?: number;
+  createdAt?: Timestamp | number | string;
+  updatedAt?: Timestamp | number | string;
+}
+
+export interface AnnualGiveawayWinnerEntry {
+  shortCode: string;
+  walletCode: string;
+  amount: number;
+  transferId: string;
+}
+
+export interface AnnualGiveawayRound {
+  id: string;
+  year: number;
+  title: string;
+  totalPoolCoins: number;
+  totalDistributedCoins: number;
+  requestedWinnerCount: number;
+  actualWinnerCount: number;
+  winners: AnnualGiveawayWinnerEntry[];
+  executedAtMs: number;
+  createdAt?: Timestamp | number | string;
+}
 
 export interface CoinTopUpPackage {
   id: string;
@@ -239,6 +400,10 @@ export interface ChannelSettings {
   preLinkStep2Seconds?: number;
   preLinkRequireScroll?: boolean;
   preLinkStep2FallbackUrl?: string;
+  preLinkHumanVerifyMode?: PreLinkHumanVerifyMode;
+  preLinkHumanVerifyWaitSeconds?: number;
+  humanVerifyGuide?: HumanVerifyGuideConfig;
+  publicChannelUrl?: string;
   dailyVipPrice: number;
   dailyVipCurrency?: string;
   dailyVipDurationHours?: number;
@@ -267,6 +432,14 @@ export interface ChannelSettings {
   adRewardDailyLimit?: number;
   adRewardCooldownSeconds?: number;
   adRewardMinViewSeconds?: number;
+  antiFraudConfig?: AntiFraudConfig;
+  contentProtection?: ContentProtectionConfig;
+  adRotationConfig?: AdRotationConfig;
+  communityEnabled?: boolean;
+  communityDailyLimit?: number;
+  communityReviewMinutes?: number;
+  annualSubscriptionDiscount?: AnnualSubscriptionDiscountConfig;
+  annualCoinGiveaway?: AnnualCoinGiveawayConfig;
   updatedAt?: Timestamp | number | string;
 }
 
@@ -277,7 +450,9 @@ export type CoinTransactionType =
   | 'coin_topup'
   | 'ad_reward'
   | 'admin_grant'
-  | 'admin_deduct';
+  | 'admin_deduct'
+  | 'admin_gift_claim'
+  | 'annual_giveaway_claim';
 
 export interface CoinTransaction {
   id: string;
@@ -291,6 +466,7 @@ export interface CoinTransaction {
 export interface UserWallet {
   id: string;
   walletCode: string;
+  shortCode?: string; // Unique random 4-digit code (1000-9999)
   deviceId: string;
   balance: number;
   totalEarned: number;
@@ -299,8 +475,21 @@ export interface UserWallet {
   referredByCode?: string;
   adRewardDateKey?: string;
   adRewardDailyCount?: number;
+  communityPostDateKey?: string;
+  communityPostDailyCount?: number;
+  pendingGiftIds?: string[];
+  lastClaimedTransferId?: string;
   unlockedItems: string[]; // e.g. 'movie:<id>' or 'ep:<movieId>:<epId>'
   recentTransactions: CoinTransaction[];
+  lastDeviceType?: string;
+  lastOs?: string;
+  lastBrowser?: string;
+  lastIpAddress?: string;
+  lastFingerprintHash?: string;
+  warningCount?: number;
+  warningMessage?: string;
+  isReferralBlocked?: boolean;
+  isWalletFrozen?: boolean;
   createdAt?: Timestamp | number | string;
   updatedAt?: Timestamp | number | string;
 }
@@ -312,6 +501,57 @@ export interface ReferralRecord {
   referrerWalletCode: string;
   rewardCoins: number;
   welcomeCoins: number;
+  createdAt?: Timestamp | number | string;
+}
+
+export type FraudAlertStatus = 'open' | 'warned' | 'restricted' | 'dismissed';
+
+export type SecurityAlertEventType =
+  | 'referral_fraud'
+  | 'suspicious_device'
+  | 'piracy_download_tool'
+  | 'screen_capture'
+  | 'ad_bypass'
+  | 'community_18plus_blocked';
+
+export interface FraudAlertItem {
+  id: string;
+  eventType: SecurityAlertEventType;
+  suspectWalletCode: string;
+  suspectDeviceId: string;
+  referrerWalletCode?: string;
+  deviceType: string; // 'Mobile Phone' | 'Tablet' | 'Computer / Laptop'
+  osName: string;
+  browserName: string;
+  userAgent?: string;
+  ipAddress: string;
+  country?: string;
+  isp?: string;
+  fingerprintHash: string;
+  isVpn: boolean;
+  isVps: boolean;
+  isHeadless: boolean;
+  isSameDeviceOrFp: boolean;
+  isSameIp: boolean;
+  riskScore: number; // 0..100
+  reasons: string[];
+  status: FraudAlertStatus;
+  warningMessage?: string;
+  adminAction?: string;
+  adminNote?: string;
+  createdAt?: Timestamp | number | string;
+  updatedAt?: Timestamp | number | string;
+}
+
+export interface FraudGuardRecord {
+  id: string;
+  guardType: 'fingerprint' | 'ip';
+  firstWalletCode: string;
+  firstDeviceId: string;
+  deviceType: string;
+  osName: string;
+  browserName: string;
+  ipAddress?: string;
   createdAt?: Timestamp | number | string;
 }
 
@@ -345,6 +585,9 @@ export interface WatchTarget {
   originalCoinPrice?: number;
   discountLabel?: string;
   unlockKey?: string;
+  communityPostId?: string;
+  userAdUrl?: string;
+  userAdTitle?: string;
 }
 
 export interface BackupSnapshot {
@@ -366,5 +609,9 @@ export interface BackupSnapshot {
     wallets?: Array<Record<string, unknown>>;
     referrals?: Array<Record<string, unknown>>;
     coin_topup_requests?: Array<Record<string, unknown>>;
+    fraud_alerts?: Array<Record<string, unknown>>;
+    community_posts?: Array<Record<string, unknown>>;
+    coin_transfers?: Array<Record<string, unknown>>;
+    annual_giveaway_rounds?: Array<Record<string, unknown>>;
   };
 }

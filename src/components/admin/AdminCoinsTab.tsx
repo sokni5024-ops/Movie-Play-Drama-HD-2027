@@ -11,11 +11,14 @@ import {
   Eye,
   Film,
   Gift,
+  Hash,
   History,
   Minus,
   Plus,
   Search,
+  Send,
   Settings,
+  ShieldCheck,
   Sparkles,
   Star,
   Trash2,
@@ -29,8 +32,10 @@ import {
   adjustUserWalletCoinsAdmin,
   approveCoinTopUpRequestAdmin,
   formatRelativeDate,
+  lookupWalletByShortCode,
   rejectCoinTopUpRequestAdmin,
   saveChannelSettings,
+  sendCoinsByShortCodeAdmin,
 } from '../../lib/firestoreService';
 import { sanitizeImageSrc } from '../../lib/imageUtils';
 import { RECOMMENDED_COIN_TOPUP_PACKAGES } from '../../lib/seedData';
@@ -38,6 +43,7 @@ import type {
   ChannelSettings,
   CoinTopUpPackage,
   CoinTopUpRequestItem,
+  CoinTransferItem,
   ReferralRecord,
   UserWallet,
 } from '../../types/models';
@@ -47,6 +53,7 @@ interface AdminCoinsTabProps {
   wallets: UserWallet[];
   referrals: ReferralRecord[];
   coinTopUpRequests: CoinTopUpRequestItem[];
+  coinTransfers?: CoinTransferItem[];
   onJumpToMovies?: () => void;
 }
 
@@ -90,6 +97,7 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
   wallets,
   referrals,
   coinTopUpRequests,
+  coinTransfers = [],
   onJumpToMovies,
 }) => {
   const pendingTopUpCount = useMemo(
@@ -97,9 +105,21 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
     [coinTopUpRequests]
   );
 
-  const [subTab, setSubTab] = useState<'topups' | 'settings' | 'wallets'>(
-    pendingTopUpCount > 0 ? 'topups' : 'settings'
+  const [subTab, setSubTab] = useState<'topups' | 'send_4digit' | 'settings' | 'wallets'>(
+    pendingTopUpCount > 0 ? 'topups' : 'send_4digit'
   );
+
+  // Admin-Only 4-Digit Coin Send State
+  const [sendShortCode, setSendShortCode] = useState('');
+  const [sendAmount, setSendAmount] = useState<number>(50);
+  const [sendTitle, setSendTitle] = useState('កាដូកាក់មាសពី Admin Manager');
+  const [sendMessage, setSendMessage] = useState(
+    'សូមអបអរសាទរ! Admin បានផ្ញើកាក់មាសជូនអ្នក។ សូមចុចប៊ូតុងទទួលយកឥឡូវនេះ!'
+  );
+  const [lookedUpWallet, setLookedUpWallet] = useState<UserWallet | null>(null);
+  const [lookingUpShortCode, setLookingUpShortCode] = useState(false);
+  const [sendingGift, setSendingGift] = useState(false);
+  const [sendFeedback, setSendFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Top-Up Requests Queue state
   const [topUpFilter, setTopUpFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
@@ -210,10 +230,87 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
     return wallets.filter(
       (w) =>
         w.walletCode.toLowerCase().includes(q) ||
+        (w.shortCode || '').toLowerCase().includes(q) ||
         (w.deviceId || '').toLowerCase().includes(q) ||
         (w.referredByCode || '').toLowerCase().includes(q)
     );
   }, [wallets, searchQuery]);
+
+  const matchedRecipientWallet = useMemo(() => {
+    const clean = sendShortCode.replace(/\D/g, '').slice(0, 4);
+    if (clean.length !== 4) return null;
+    const localMatch = wallets.find((w) => w.shortCode === clean);
+    if (localMatch) return localMatch;
+    if (lookedUpWallet && lookedUpWallet.shortCode === clean) return lookedUpWallet;
+    return null;
+  }, [sendShortCode, wallets, lookedUpWallet]);
+
+  const handleLookupShortCode = async () => {
+    const clean = sendShortCode.replace(/\D/g, '').slice(0, 4);
+    if (!/^[0-9]{4}$/.test(clean)) {
+      setSendFeedback({ type: 'err', text: 'សូមបញ្ចូលលេខកូដ ៤ ខ្ទង់ (ឧ. 4829)។' });
+      return;
+    }
+    setLookingUpShortCode(true);
+    setSendFeedback(null);
+    try {
+      const found = await lookupWalletByShortCode(clean);
+      setLookedUpWallet(found);
+      if (!found) {
+        setSendFeedback({
+          type: 'err',
+          text: `រកមិនឃើញកាបូបអ្នកប្រើប្រាស់ដែលមានលេខកូដ #${clean} ទេ។`,
+        });
+      }
+    } catch (err) {
+      setSendFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to look up 4-digit code.',
+      });
+    } finally {
+      setLookingUpShortCode(false);
+    }
+  };
+
+  const handleSendCoinsByShortCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = sendShortCode.replace(/\D/g, '').slice(0, 4);
+    if (!/^[0-9]{4}$/.test(clean)) {
+      setSendFeedback({ type: 'err', text: 'សូមបញ្ចូលលេខកូដ ៤ ខ្ទង់ឱ្យត្រឹមត្រូវ។' });
+      return;
+    }
+    const amt = Math.floor(Number(sendAmount) || 0);
+    if (amt < 1) {
+      setSendFeedback({ type: 'err', text: 'ចំនួនកាក់មាសត្រូវតែធំជាង ឬស្មើ 1។' });
+      return;
+    }
+    setSendingGift(true);
+    setSendFeedback(null);
+    try {
+      const res = await sendCoinsByShortCodeAdmin({
+        shortCode: clean,
+        amount: amt,
+        title: sendTitle.trim() || 'កាដូកាក់មាសពី Admin Manager',
+        message:
+          sendMessage.trim() || 'សូមអបអរសាទរ! Admin បានផ្ញើកាក់មាសជូនអ្នក។ ចុចទទួលយកឥឡូវនេះ!',
+        source: 'admin_direct',
+        knownWallet: matchedRecipientWallet,
+      });
+      setSendFeedback({
+        type: 'ok',
+        text: `បានផ្ញើ +${amt.toLocaleString()} ${activeCoinLabel} ទៅលេខកូដ #${clean} (${res.recipientWallet.walletCode}) ជោគជ័យ! Pop-Up ទទួលកាក់នឹងលោតលើអេក្រង់ User ដោយស្វ័យប្រវត្តិ។`,
+      });
+      setSendShortCode('');
+      setLookedUpWallet(null);
+    } catch (err) {
+      setSendFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'មិនអាចផ្ញើកាក់មាសបានទេ។',
+      });
+    } finally {
+      setSendingGift(false);
+    }
+  };
 
   const handleSaveAllSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -444,6 +541,11 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
               badge: pendingTopUpCount,
             },
             {
+              id: 'send_4digit',
+              label: 'ផ្ញើកាក់តាមកូដ ៤ ខ្ទង់ (Admin Only)',
+              icon: <Send className="w-3.5 h-3.5" />,
+            },
+            {
               id: 'settings',
               label: 'កំណត់ Top-Up, រកកាក់ Ads & ណែនាំ',
               icon: <Settings className="w-3.5 h-3.5" />,
@@ -479,6 +581,262 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
           </button>
         ))}
       </div>
+
+      {/* ==================== SUB-TAB: ADMIN-ONLY SEND GOLD COINS BY 4-DIGIT CODE ==================== */}
+      {subTab === 'send_4digit' && (
+        <div className="space-y-5">
+          <form
+            onSubmit={(e) => void handleSendCoinsByShortCode(e)}
+            className="rounded-2xl border border-amber-500/35 bg-white dark:bg-[#17212B] p-5 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-white/10">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Send className="w-4 h-4 text-amber-500" />
+                  <span>ផ្ញើកាក់មាសតាមលេខកូដ ៤ ខ្ទង់ (Admin-Only Pop-Up Gift)</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  មានតែ Admin Manager ប៉ុណ្ណោះដែលអាចផ្ញើកាក់មាស — User ទទួលបានប្រអប់សារ Pop-Up លើអេក្រង់ដើម្បីចុចទទួលយកកាក់មាសភ្លាមៗ។
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold self-start sm:self-auto">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Admin Only (Protected)
+              </span>
+            </div>
+
+            {sendFeedback && (
+              <div
+                className={`rounded-xl px-4 py-3 text-xs font-semibold border ${
+                  sendFeedback.type === 'ok'
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {sendFeedback.text}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* 4-Digit Short Code Input + Lookup */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  លេខកូដ ៤ ខ្ទង់របស់អ្នកប្រើប្រាស់ (User 4-Digit Code)
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Hash className="w-4 h-4 text-amber-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={sendShortCode}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+                        setSendShortCode(digits);
+                        setLookedUpWallet(null);
+                      }}
+                      placeholder="ឧ. 4829"
+                      className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] text-base font-mono font-bold tracking-widest text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={lookingUpShortCode || sendShortCode.length !== 4}
+                    onClick={() => void handleLookupShortCode()}
+                    className="px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white/10 hover:bg-slate-800 dark:hover:bg-white/15 text-white text-xs font-bold disabled:opacity-50 shrink-0"
+                  >
+                    {lookingUpShortCode ? 'កំពុងស្វែងរក...' : 'ស្វែងរក'}
+                  </button>
+                </div>
+
+                {matchedRecipientWallet ? (
+                  <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>រកឃើញ User #{matchedRecipientWallet.shortCode}</span>
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                        Wallet: {matchedRecipientWallet.walletCode}
+                        {matchedRecipientWallet.isWalletFrozen ? ' · (FROZEN)' : ''}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                        {(matchedRecipientWallet.balance || 0).toLocaleString()} {activeCoinLabel}
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">សមតុល្យបច្ចុប្បន្ន</div>
+                    </div>
+                  </div>
+                ) : sendShortCode.length === 4 ? (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    ចុច &ldquo;ស្វែងរក&rdquo; ឬចុចផ្ញើផ្ទាល់ ដើម្បីផ្ទៀងផ្ទាត់កូដ #{sendShortCode} ក្នុង Firestore។
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Amount + Quick Presets */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  ចំនួន{activeCoinLabel}ដែលត្រូវផ្ញើ (Amount)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={100000000}
+                  value={sendAmount}
+                  onChange={(e) => setSendAmount(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] text-base font-mono font-bold text-amber-600 dark:text-amber-400"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {[10, 25, 50, 100, 250, 500].map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => setSendAmount(amt)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-colors ${
+                        sendAmount === amt
+                          ? 'bg-amber-500 text-slate-950 border-amber-500'
+                          : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
+                      }`}
+                    >
+                      +{amt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <label className="space-y-1 text-xs">
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  ចំណងជើង Pop-Up (Title)
+                </span>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={sendTitle}
+                  onChange={(e) => setSendTitle(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-xs font-medium"
+                />
+              </label>
+
+              <label className="space-y-1 text-xs">
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  សារជូនដំណឹងលើប្រអប់ Pop-Up (Message)
+                </span>
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={sendMessage}
+                  onChange={(e) => setSendMessage(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-xs"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-white/10">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                User មិនអាចផ្ញើកាក់មាសទៅវិញទៅមកបានទេ — សិទ្ធិផ្ញើកាក់ត្រូវបានការពារដោយ Firestore Rules សម្រាប់តែ Admin ប៉ុណ្ណោះ។
+              </span>
+              <button
+                type="submit"
+                disabled={sendingGift || sendShortCode.length !== 4}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-sm font-bold shadow-sm transition-colors disabled:opacity-50 shrink-0"
+              >
+                <Gift className="w-4 h-4" />
+                {sendingGift
+                  ? 'កំពុងផ្ញើកាក់មាស...'
+                  : `ផ្ញើ +${sendAmount.toLocaleString()} ${activeCoinLabel} (Send Gift Pop-Up)`}
+              </button>
+            </div>
+          </form>
+
+          {/* Recent Admin Coin Transfers & Annual Giveaway Gifts Table */}
+          <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <History className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE]" />
+                  <span>ប្រវត្តិផ្ញើកាក់មាសតាមកូដ ៤ ខ្ទង់ ({coinTransfers.length})</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  តាមដានស្ថានភាពកាដូកាក់មាស (រង់ចាំ User ចុចទទួល ឬបានទទួលរួចរាល់)។
+                </p>
+              </div>
+            </div>
+
+            {coinTransfers.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 dark:border-white/10 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                មិនទាន់មានប្រវត្តិផ្ញើកាក់មាសតាមលេខកូដ ៤ ខ្ទង់នៅឡើយទេ។
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400">
+                      <th className="py-2 pr-3 font-semibold">កូដ ៤ ខ្ទង់ / Wallet</th>
+                      <th className="py-2 px-3 font-semibold">ប្រភព</th>
+                      <th className="py-2 px-3 font-semibold">ចំនួន</th>
+                      <th className="py-2 px-3 font-semibold">សារ</th>
+                      <th className="py-2 px-3 font-semibold">ស្ថានភាព</th>
+                      <th className="py-2 pl-3 font-semibold text-right">ពេលវេលា</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/70 dark:divide-white/5">
+                    {coinTransfers.map((tr) => (
+                      <tr key={tr.id}>
+                        <td className="py-2.5 pr-3 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono font-bold mr-1.5">
+                            #{tr.recipientShortCode}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            {tr.recipientWalletCode}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              tr.source === 'annual_giveaway'
+                                ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
+                                : 'bg-[#0088CC]/15 text-[#0088CC] dark:text-[#2AABEE]'
+                            }`}
+                          >
+                            {tr.source === 'annual_giveaway' ? 'Annual Giveaway' : 'Admin Direct'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                          +{tr.amount.toLocaleString()} {activeCoinLabel}
+                        </td>
+                        <td className="py-2.5 px-3 max-w-xs truncate text-slate-600 dark:text-slate-300">
+                          {tr.title} — {tr.message}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          {tr.status === 'claimed' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                              <CheckCircle2 className="w-3 h-3" />
+                              បានទទួលរួចរាល់
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                              <Clock className="w-3 h-3" />
+                              រង់ចាំ User ចុចទទួល
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {formatRelativeDate(tr.createdAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
 
       {/* ==================== SUB-TAB 1: KHQR TOP-UP APPROVAL QUEUE ==================== */}
       {subTab === 'topups' && (
@@ -1112,7 +1470,7 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="ស្វែងរកកូដកាបូប GLD-..."
+                  placeholder="ស្វែងរកកូដ #4829 ឬ GLD-..."
                   className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0088CC]"
                 />
               </div>
@@ -1141,21 +1499,41 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
                       <div className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
+                            {wallet.shortCode && (
+                              <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-700 dark:text-amber-300 font-mono text-xs font-bold">
+                                #{wallet.shortCode}
+                              </span>
+                            )}
                             <code className="text-xs sm:text-sm font-mono font-bold text-slate-900 dark:text-white">
                               {wallet.walletCode}
                             </code>
                             <button
                               type="button"
-                              onClick={() => handleCopyCode(wallet.walletCode)}
+                              onClick={() => handleCopyCode(wallet.shortCode || wallet.walletCode)}
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-white/10 text-[10px] font-medium text-slate-700 dark:text-slate-200"
                             >
-                              {copiedCode === wallet.walletCode ? (
+                              {copiedCode === (wallet.shortCode || wallet.walletCode) ? (
                                 <Check className="w-3 h-3 text-emerald-500" />
                               ) : (
                                 <Copy className="w-3 h-3" />
                               )}
-                              {copiedCode === wallet.walletCode ? 'Copied' : 'Copy'}
+                              {copiedCode === (wallet.shortCode || wallet.walletCode) ? 'Copied' : 'Copy'}
                             </button>
+                            {wallet.shortCode && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSendShortCode(wallet.shortCode || '');
+                                  setLookedUpWallet(wallet);
+                                  setSendFeedback(null);
+                                  setSubTab('send_4digit');
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500 hover:bg-amber-600 text-slate-950 text-[10px] font-bold transition-colors"
+                              >
+                                <Send className="w-2.5 h-2.5" />
+                                ផ្ញើកាក់
+                              </button>
+                            )}
                             {wallet.referredByCode && (
                               <span className="text-[11px] px-2 py-0.5 rounded-md bg-[#0088CC]/10 text-[#0088CC] dark:text-[#2AABEE] font-medium">
                                 Invited by {wallet.referredByCode}

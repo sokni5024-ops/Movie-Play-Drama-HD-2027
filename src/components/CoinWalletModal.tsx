@@ -12,12 +12,14 @@ import {
   ExternalLink,
   Film,
   Gift,
+  Hash,
   History,
   KeyRound,
   Megaphone,
   Play,
   QrCode,
   Share2,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Star,
@@ -33,6 +35,7 @@ import {
   submitCoinTopUpRequest,
 } from '../lib/firestoreService';
 import {
+  buildChannelInviteLink,
   getLastAdRewardMs,
   savePendingTopUpRequestId,
   saveWalletCode,
@@ -91,6 +94,8 @@ interface CoinWalletModalProps {
   onClickSponsor: (sponsor: SponsorItem) => void;
   onClickPromo: (promo: PromoVideoItem) => void;
   onClickDistroKidCard: (card: DistroKidPromoCard) => void;
+  pendingGiftsCount?: number;
+  onOpenGiftClaimModal?: () => void;
 }
 
 export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
@@ -115,10 +120,13 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
   onClickSponsor,
   onClickPromo,
   onClickDistroKidCard,
+  pendingGiftsCount = 0,
+  onOpenGiftClaimModal,
 }) => {
   const [tab, setTab] = useState<WalletModalTab>(initialTab);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedShortCode, setCopiedShortCode] = useState(false);
 
   // Restore wallet state
   const [restoreInput, setRestoreInput] = useState('');
@@ -286,8 +294,7 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
   const unlockedItems = wallet?.unlockedItems || [];
   const transactions = wallet?.recentTransactions || [];
 
-  const shareOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-  const inviteLink = `${shareOrigin}/?ref=${walletCode}`;
+  const inviteLink = buildChannelInviteLink(walletCode, settings.publicChannelUrl);
 
   const selectedPackage = packages.find((p) => p.id === selectedPackId) || packages[0];
   const computedCustomAmount = Number(
@@ -567,7 +574,79 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Unique Random 4-Digit User Code Card */}
+            <div className="rounded-xl border border-[#2AABEE]/35 bg-white/85 dark:bg-[#0E1621]/90 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#0088CC] dark:text-[#2AABEE]">
+                  <Hash className="w-3.5 h-3.5" />
+                  <span>លេខកូដ ៤ ខ្ទង់ផ្ទាល់ខ្លួន (Unique 4-Digit User ID)</span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
+                  ប្រព័ន្ធបង្កើតដោយចៃដន្យមិនដូចគ្នាសម្រាប់មនុស្សម្នាក់ៗ — ប្រើសម្រាប់ទទួល{coinLabel}ពី Admin និងកម្មវិធីចែកកាក់ប្រចាំឆ្នាំ។
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="px-3 py-1.5 rounded-lg bg-[#0D1117] border border-[#F59E0B]/40 font-mono text-base font-black tracking-[0.2em] text-[#FBBF24]">
+                  {wallet?.shortCode || '....'}
+                </span>
+                {wallet?.shortCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(wallet.shortCode || '');
+                      setCopiedShortCode(true);
+                      window.setTimeout(() => setCopiedShortCode(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#2AABEE] hover:bg-[#38BDF8] text-[#0D1117] text-xs font-bold transition-colors"
+                  >
+                    {copiedShortCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedShortCode ? 'Copied' : 'Copy'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {pendingGiftsCount > 0 && onOpenGiftClaimModal && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenGiftClaimModal();
+                }}
+                className="w-full flex items-center justify-between gap-2 rounded-xl border border-amber-400/50 bg-gradient-to-r from-amber-500/20 to-emerald-500/15 px-3.5 py-2.5 text-left transition hover:brightness-110"
+              >
+                <span className="inline-flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-200">
+                  <Gift className="w-4 h-4 text-amber-500 shrink-0" />
+                  អ្នកមានប្រអប់សារកាដូ{coinLabel} ({pendingGiftsCount}) កំពុងរង់ចាំទទួល!
+                </span>
+                <span className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 shrink-0">
+                  បើកទទួលឥឡូវ
+                </span>
+              </button>
+            )}
           </div>
+
+          {/* Admin Anti-Fraud Warning / Restriction Notice */}
+          {(wallet?.warningMessage || wallet?.isWalletFrozen || wallet?.isReferralBlocked) && (
+            <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 flex items-start gap-2.5">
+              <ShieldAlert className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs">
+                <div className="font-bold text-rose-800 dark:text-rose-200">
+                  {wallet?.isWalletFrozen
+                    ? 'កាបូបត្រូវបានបង្កក (Wallet Frozen)'
+                    : wallet?.isReferralBlocked
+                      ? 'សិទ្ធិទទួលកាក់ពី Invite Friends ត្រូវបានបិទ'
+                      : `សារព្រមានពី Admin Manager (${wallet?.warningCount || 1})`}
+                </div>
+                {wallet?.warningMessage && (
+                  <p className="text-rose-900/90 dark:text-rose-100/90 leading-relaxed">
+                    {wallet.warningMessage}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* 5 Clean Navigation Tabs */}
           <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#0E1621] border border-slate-200 dark:border-white/10 overflow-x-auto">
@@ -1133,6 +1212,14 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                       {copiedLink ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                       {copiedLink ? 'Copied' : 'Copy'}
                     </button>
+                  </div>
+
+                  {/* Live Updates Sync Guarantee for Old, New & Chained Share Links */}
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 flex items-start gap-2 text-[11px] text-emerald-800 dark:text-emerald-200 leading-relaxed">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>ភ្ជាប់ Update ផ្ទាល់ដោយស្វ័យប្រវត្តិ៖</strong> មិនថាតំណ Link ចាស់ ថ្មី ឬ Link ដែលមិត្តភក្តិ Share បន្តបន្ទាប់គ្នាទេ រាល់អ្នកចូលមើលទាំងអស់សុទ្ធតែទទួលបានរឿងថ្មីៗ និងការជូនដំណឹង Update ពី Admin ភ្លាមៗដូចគ្នា!
+                    </span>
                   </div>
 
                   {/* Social Quick Share Grid: Facebook / Telegram / WhatsApp / X */}

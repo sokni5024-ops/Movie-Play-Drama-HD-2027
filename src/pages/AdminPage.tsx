@@ -17,9 +17,13 @@ import {
   LogOut,
   Megaphone,
   Moon,
+  PartyPopper,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sun,
+  Users,
+  X,
 } from 'lucide-react';
 import { ACTIVE_FIREBASE_PROJECT_ID, auth, googleProvider } from '../lib/firebase';
 import {
@@ -33,22 +37,31 @@ import {
   getEstimatedStorageFromData,
   subscribeAds,
   subscribeAllCoinTopUpRequestsAdmin,
+  subscribeAllCoinTransfersAdmin,
+  subscribeAllFraudAlertsAdmin,
   subscribeAllReferralsAdmin,
   subscribeAllVipPassesAdmin,
   subscribeAllVipRequestsAdmin,
   subscribeAllWalletsAdmin,
   subscribeAnnouncements,
+  subscribeAnnualGiveawayRounds,
   subscribeChannelSettings,
+  subscribeCommunityPosts,
   subscribeDistroKidCards,
   subscribeMovies,
   subscribePromoVideos,
   subscribeSponsors,
 } from '../lib/firestoreService';
+import { isCommunityPostPendingHold } from '../lib/adultContentFilter';
+import { evaluateAnnualGiveawaySchedule } from '../lib/annualEventsEngine';
 import { getQuotaUsage, type DailyQuotaUsage } from '../lib/quotaGuard';
 import { DEFAULT_CHANNEL_SETTINGS } from '../lib/seedData';
+import { AdminAnnualEventsTab } from '../components/admin/AdminAnnualEventsTab';
+import { AdminAntiFraudTab } from '../components/admin/AdminAntiFraudTab';
 import { AdminBackupSettingsTab } from '../components/admin/AdminBackupSettingsTab';
 import { AdminCoinEventTab } from '../components/admin/AdminCoinEventTab';
 import { AdminCoinsTab } from '../components/admin/AdminCoinsTab';
+import { AdminCommunityTab } from '../components/admin/AdminCommunityTab';
 import { AdminDashboardTab } from '../components/admin/AdminDashboardTab';
 import { AdminMonetizationTab } from '../components/admin/AdminMonetizationTab';
 import { AdminMoviesTab } from '../components/admin/AdminMoviesTab';
@@ -58,10 +71,14 @@ import { evaluateCoinDiscountEvent } from '../lib/coinDiscountEngine';
 import type {
   AdItem,
   AnnouncementItem,
+  AnnualGiveawayRound,
   BackupSnapshot,
   ChannelSettings,
   CoinTopUpRequestItem,
+  CoinTransferItem,
+  CommunityPost,
   DistroKidPromoCard,
+  FraudAlertItem,
   Movie,
   PromoVideoItem,
   ReferralRecord,
@@ -74,10 +91,13 @@ import type {
 type AdminTab =
   | 'dashboard'
   | 'movies'
+  | 'community'
   | 'monetization'
   | 'vip'
   | 'coins'
   | 'events'
+  | 'annual_events'
+  | 'antifraud'
   | 'notifications'
   | 'backup';
 
@@ -108,11 +128,23 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
   const [coinTopUpRequests, setCoinTopUpRequests] = useState<CoinTopUpRequestItem[]>([]);
   const [wallets, setWallets] = useState<UserWallet[]>([]);
   const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
+  const [fraudAlerts, setFraudAlerts] = useState<FraudAlertItem[]>([]);
+  const [communityPosts, setCommunityPosts] = useState<CommunityPost[]>([]);
+  const [coinTransfers, setCoinTransfers] = useState<CoinTransferItem[]>([]);
+  const [giveawayRounds, setGiveawayRounds] = useState<AnnualGiveawayRound[]>([]);
   const [permissionError, setPermissionError] = useState<string | null>(null);
+  const [adminNotice, setAdminNotice] = useState<{
+    msg: string;
+    tone: 'success' | 'info' | 'error';
+  } | null>(null);
 
   const [quotaUsage, setQuotaUsage] = useState<DailyQuotaUsage>(() => getQuotaUsage());
   const [autoBackupReady, setAutoBackupReady] = useState<BackupSnapshot | null>(null);
   const autoBackupRanRef = useRef(false);
+
+  const handleAdminNotify = (msg: string, tone: 'success' | 'info' | 'error' = 'info') => {
+    setAdminNotice({ msg, tone });
+  };
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
@@ -156,6 +188,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
       subscribeAllCoinTopUpRequestsAdmin(setCoinTopUpRequests, handleErr),
       subscribeAllWalletsAdmin(setWallets, handleErr),
       subscribeAllReferralsAdmin(setReferrals, handleErr),
+      subscribeAllFraudAlertsAdmin(setFraudAlerts, handleErr),
+      subscribeCommunityPosts(false, 20, setCommunityPosts, handleErr),
+      subscribeAllCoinTransfersAdmin(setCoinTransfers, handleErr),
+      subscribeAnnualGiveawayRounds(false, 20, setGiveawayRounds, handleErr),
     ];
 
     return () => {
@@ -193,6 +229,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
         coinTopUpRequests,
         wallets,
         referrals,
+        fraudAlerts,
+        communityPosts,
+        coinTransfers,
+        annualGiveawayRounds: giveawayRounds,
         settings,
       }),
     [
@@ -207,6 +247,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
       coinTopUpRequests,
       wallets,
       referrals,
+      fraudAlerts,
+      communityPosts,
+      coinTransfers,
+      giveawayRounds,
       settings,
     ]
   );
@@ -219,6 +263,23 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
   const pendingTopUpCount = useMemo(
     () => coinTopUpRequests.filter((r) => r.status === 'pending').length,
     [coinTopUpRequests]
+  );
+
+  const openFraudAlertCount = useMemo(
+    () => fraudAlerts.filter((a) => a.status === 'open').length,
+    [fraudAlerts]
+  );
+
+  const pendingCommunityCount = useMemo(
+    () => communityPosts.filter((p) => isCommunityPostPendingHold(p, Date.now())).length,
+    [communityPosts]
+  );
+
+  const annualGiveawayDue = useMemo(
+    () =>
+      evaluateAnnualGiveawaySchedule(settings.annualCoinGiveaway, giveawayRounds, Date.now())
+        .status === 'due_now',
+    [settings.annualCoinGiveaway, giveawayRounds]
   );
 
   const liveDiscountEventCount = useMemo(() => {
@@ -354,6 +415,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
   }> = [
     { id: 'dashboard', label: 'Dashboard & Quota', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'movies', label: 'Movies & Episodes', icon: <Film className="w-4 h-4" /> },
+    {
+      id: 'community',
+      label: 'រឿងទូទៅ (Community)',
+      icon: <Users className="w-4 h-4" />,
+      badge: pendingCommunityCount,
+    },
     { id: 'monetization', label: 'Ads, Sponsors & Promos', icon: <Megaphone className="w-4 h-4" /> },
     {
       id: 'vip',
@@ -363,7 +430,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
     },
     {
       id: 'coins',
-      label: 'Gold Coins, Top-Up & Ads',
+      label: 'Gold Coins, Top-Up & 4-Digit',
       icon: <Coins className="w-4 h-4" />,
       badge: pendingTopUpCount,
     },
@@ -372,6 +439,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
       label: 'Event បញ្ចុះតម្លៃកាក់',
       icon: <Flame className="w-4 h-4" />,
       badge: liveDiscountEventCount,
+    },
+    {
+      id: 'annual_events',
+      label: 'Event ប្រចាំឆ្នាំ (31 ធ្នូ)',
+      icon: <PartyPopper className="w-4 h-4" />,
+      badge: annualGiveawayDue ? 1 : 0,
+    },
+    {
+      id: 'antifraud',
+      label: 'Anti-Fraud Shield',
+      icon: <ShieldAlert className="w-4 h-4" />,
+      badge: openFraudAlertCount,
     },
     {
       id: 'notifications',
@@ -515,6 +594,69 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
           </div>
         )}
 
+        {/* Dismissible Admin Action Status Notice */}
+        {adminNotice && (
+          <div
+            className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 text-xs sm:text-sm font-medium ${
+              adminNotice.tone === 'success'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                : adminNotice.tone === 'error'
+                ? 'border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+                : 'border-[#2AABEE]/40 bg-[#2AABEE]/10 text-slate-800 dark:text-slate-100'
+            }`}
+          >
+            <span>{adminNotice.msg}</span>
+            <button
+              type="button"
+              onClick={() => setAdminNotice(null)}
+              aria-label="Dismiss notice"
+              className="p-1 rounded-lg opacity-70 hover:opacity-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Real-Time Community Stories 1-Hour Review Alert Banner */}
+        {pendingCommunityCount > 0 && activeTab !== 'community' && (
+          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs sm:text-sm text-amber-900 dark:text-amber-200">
+              <Users className="w-5 h-5 text-amber-500 shrink-0" />
+              <span>
+                <strong>មានរឿងទូទៅថ្មី ({pendingCommunityCount} រឿង) កំពុងរង់ចាំត្រួតពិនិត្យ ១ ម៉ោង!</strong>{' '}
+                ប្រព័ន្ធនឹង Approve ដោយស្វ័យប្រវត្តិក្រោយ ១ ម៉ោង ប្រសិនបើ Admin មិន Reject / Block។
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('community')}
+              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+            >
+              ពិនិត្យរឿងទូទៅ →
+            </button>
+          </div>
+        )}
+
+        {/* Real-Time Anti-Fraud Notification Banner for Admin Manager */}
+        {openFraudAlertCount > 0 && activeTab !== 'antifraud' && (
+          <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs sm:text-sm text-rose-900 dark:text-rose-200">
+              <ShieldAlert className="w-5 h-5 text-rose-500 shrink-0" />
+              <span>
+                <strong>ប្រព័ន្ធ Anti-Fraud រកឃើញការក្លែងបន្លំថ្មី ({openFraudAlertCount} ករណី)!</strong>{' '}
+                Device / Browser / IP / VPN / VPS — ប្រព័ន្ធបានទប់ស្កាត់មិនឱ្យកាក់មាសរួចរាល់។
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('antifraud')}
+              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+            >
+              ពិនិត្យ &amp; ព្រមាន User →
+            </button>
+          </div>
+        )}
+
         {/* Active Module */}
         {activeTab === 'dashboard' && (
           <AdminDashboardTab
@@ -543,6 +685,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
           />
         )}
 
+        {activeTab === 'community' && (
+          <AdminCommunityTab
+            posts={communityPosts}
+            settings={settings}
+            onNotify={handleAdminNotify}
+          />
+        )}
+
         {activeTab === 'monetization' && (
           <AdminMonetizationTab
             settings={settings}
@@ -567,6 +717,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
             wallets={wallets}
             referrals={referrals}
             coinTopUpRequests={coinTopUpRequests}
+            coinTransfers={coinTransfers}
             onJumpToMovies={() => setActiveTab('movies')}
           />
         )}
@@ -576,6 +727,23 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
             settings={settings}
             movies={movies}
             onJumpToMovies={() => setActiveTab('movies')}
+          />
+        )}
+
+        {activeTab === 'annual_events' && (
+          <AdminAnnualEventsTab
+            settings={settings}
+            wallets={wallets}
+            giveawayRounds={giveawayRounds}
+            onNotify={handleAdminNotify}
+          />
+        )}
+
+        {activeTab === 'antifraud' && (
+          <AdminAntiFraudTab
+            settings={settings}
+            fraudAlerts={fraudAlerts}
+            wallets={wallets}
           />
         )}
 

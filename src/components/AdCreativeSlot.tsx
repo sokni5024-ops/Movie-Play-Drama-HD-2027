@@ -1,6 +1,7 @@
 import React from 'react';
 import { ExternalLink, PlayCircle, Sparkles } from 'lucide-react';
 import { resolvePromoVideoMedia, sanitizeExternalUrl, sanitizeImageSrc } from '../lib/imageUtils';
+import { SmartImage } from './SmartImage';
 import type { AdCssAnimation, AdItem, AdSizePreset, PromoVideoItem, SponsorItem } from '../types/models';
 
 export function isItemScheduledNow(startDate?: string, endDate?: string): boolean {
@@ -91,10 +92,9 @@ export const AdBannerCard: React.FC<AdBannerCardProps> = ({
       {compact ? (
         <div className="flex items-center gap-3 px-3.5 py-2">
           {safeImg && (
-            <img
+            <SmartImage
               src={safeImg}
               alt={ad.title}
-              referrerPolicy="no-referrer"
               className="w-10 h-10 rounded-lg object-cover shrink-0"
             />
           )}
@@ -113,10 +113,9 @@ export const AdBannerCard: React.FC<AdBannerCardProps> = ({
         <div className="flex flex-col sm:flex-row items-stretch">
           {safeImg && (
             <div className="sm:w-52 shrink-0 bg-slate-100 dark:bg-[#0E1621] overflow-hidden">
-              <img
+              <SmartImage
                 src={safeImg}
                 alt={ad.title}
-                referrerPolicy="no-referrer"
                 className="w-full h-36 sm:h-full object-cover"
               />
             </div>
@@ -197,10 +196,9 @@ export const SponsorBannerCard: React.FC<SponsorCardProps> = ({ sponsor, onClick
       <div className="flex flex-col sm:flex-row items-stretch">
         {safeImg && (
           <div className="sm:w-48 shrink-0 bg-slate-100 dark:bg-[#0E1621]">
-            <img
+            <SmartImage
               src={safeImg}
               alt={sponsor.name}
-              referrerPolicy="no-referrer"
               className="w-full h-36 sm:h-full object-cover"
             />
           </div>
@@ -263,10 +261,9 @@ export const PromoVideoCard: React.FC<PromoVideoCardProps> = ({ promo, onClickPr
           onClick={() => onClickPromo(promo)}
           className="relative block aspect-video w-full overflow-hidden group"
         >
-          <img
+          <SmartImage
             src={safeThumb}
             alt={promo.title}
-            referrerPolicy="no-referrer"
             className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent flex items-center justify-center">

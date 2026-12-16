@@ -216,6 +216,22 @@ export const AdminBackupSettingsTab: React.FC<AdminBackupSettingsTabProps> = ({ 
           </label>
         </div>
 
+        <label className="block space-y-1 text-xs">
+          <span className="text-slate-600 dark:text-slate-300 font-semibold">
+            Official Public Channel URL (តំណ Website ផ្លូវការសម្រាប់ Invite Friends &amp; Share Link · Optional)
+          </span>
+          <input
+            type="url"
+            value={form.publicChannelUrl || ''}
+            onChange={(e) => setForm({ ...form, publicChannelUrl: e.target.value })}
+            placeholder="https://your-channel-domain.com (ទុកទទេដើម្បីប្រើតំណ Website បច្ចុប្បន្នដោយស្វ័យប្រវត្តិ)"
+            className="w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+          />
+          <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+            កំណត់តំណផ្លូវការតែមួយគត់ (បើមាន Domain ផ្ទាល់ខ្លួន) ដើម្បីឱ្យតំណ Invite Friends និង Share Link ទាំងចាស់ ទាំងថ្មី និង Share បន្តបន្ទាប់គ្នា ភ្ជាប់មកទទួលរឿងថ្មីៗ និងការ Update ពី Admin ជានិច្ច។
+          </span>
+        </label>
+
         <div className="flex items-center justify-between gap-3 pt-1">
           <span className="text-xs text-emerald-600 dark:text-emerald-400">{saveMsg || ''}</span>
           <button

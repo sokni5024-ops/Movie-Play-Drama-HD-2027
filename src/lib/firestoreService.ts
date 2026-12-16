@@ -27,7 +27,13 @@ import {
   writeCachedCollection,
 } from './quotaGuard';
 import {
+  DEFAULT_AD_ROTATION_CONFIG,
+  DEFAULT_ANNUAL_COIN_GIVEAWAY,
+  DEFAULT_ANNUAL_SUBSCRIPTION_DISCOUNT,
+  DEFAULT_ANTI_FRAUD_CONFIG,
   DEFAULT_CHANNEL_SETTINGS,
+  DEFAULT_CONTENT_PROTECTION,
+  DEFAULT_HUMAN_VERIFY_GUIDE,
   STARTER_ADS,
   STARTER_ANNOUNCEMENTS,
   STARTER_DISTROKID_CARDS,
@@ -36,20 +42,43 @@ import {
   STARTER_SPONSORS,
 } from './seedData';
 import { generateDocumentId, generateVipRecoveryCode } from './deviceVip';
+import {
+  evaluateReferralFraud,
+  sanitizeGuardKey,
+  type ClientFraudProfile,
+} from './antiFraudEngine';
+import { checkAdult18PlusContent, isValidExternalHttpUrl } from './adultContentFilter';
+import {
+  generateRandomGiveawayDistribution,
+  normalizeAnnualGiveaway,
+  normalizeAnnualSubDiscount,
+} from './annualEventsEngine';
 import type {
   AdItem,
   AnnouncementItem,
+  AnnualCoinGiveawayConfig,
+  AnnualGiveawayRound,
+  AnnualGiveawayWinnerEntry,
   BackupSnapshot,
   ChannelSettings,
   CoinTopUpPackage,
   CoinTopUpRequestItem,
   CoinTransaction,
+  CoinTransferItem,
+  CoinTransferSource,
+  CommunityPost,
+  CommunityPostStatus,
   DistroKidPromoCard,
+  FraudAlertItem,
+  FraudAlertStatus,
+  FraudGuardRecord,
   Movie,
   PromoVideoItem,
   ReferralRecord,
+  SecurityAlertEventType,
   SponsorItem,
   UserWallet,
+  VideoProvider,
   VipPassItem,
   VipPlanType,
   VipRequestItem,
@@ -153,6 +182,59 @@ export async function saveChannelSettings(settings: ChannelSettings): Promise<vo
       preLinkStep2Seconds: Math.max(0, Math.min(600, Math.floor(Number(settings.preLinkStep2Seconds ?? 10) || 0))),
       preLinkRequireScroll: settings.preLinkRequireScroll !== false,
       preLinkStep2FallbackUrl: (settings.preLinkStep2FallbackUrl || '').trim().slice(0, 1000),
+      preLinkHumanVerifyMode: (['auto_detect', 'always_require', 'off'] as const).includes(
+        settings.preLinkHumanVerifyMode || 'auto_detect'
+      )
+        ? settings.preLinkHumanVerifyMode || 'auto_detect'
+        : 'auto_detect',
+      preLinkHumanVerifyWaitSeconds: Math.max(
+        3,
+        Math.min(120, Math.floor(Number(settings.preLinkHumanVerifyWaitSeconds ?? 10) || 10))
+      ),
+      humanVerifyGuide: {
+        enabled: settings.humanVerifyGuide?.enabled !== false,
+        preset: (
+          [
+            'character_guide',
+            'character_robot',
+            'character_detective',
+            'symbol_pointer',
+            'symbol_shield',
+            'symbol_target',
+            'custom_symbol',
+            'custom_image',
+          ] as const
+        ).includes(settings.humanVerifyGuide?.preset || 'character_guide')
+          ? settings.humanVerifyGuide?.preset || 'character_guide'
+          : 'character_guide',
+        customSymbol: (
+          settings.humanVerifyGuide?.customSymbol ?? DEFAULT_HUMAN_VERIFY_GUIDE.customSymbol ?? '👉'
+        )
+          .trim()
+          .slice(0, 24),
+        customImageUrl: (settings.humanVerifyGuide?.customImageUrl || '').trim().slice(0, 450000),
+        khmerHeadline: (
+          settings.humanVerifyGuide?.khmerHeadline ?? DEFAULT_HUMAN_VERIFY_GUIDE.khmerHeadline
+        )
+          .trim()
+          .slice(0, 160),
+        khmerCondition: (
+          settings.humanVerifyGuide?.khmerCondition ?? DEFAULT_HUMAN_VERIFY_GUIDE.khmerCondition
+        )
+          .trim()
+          .slice(0, 300),
+        englishHeadline: (
+          settings.humanVerifyGuide?.englishHeadline ?? DEFAULT_HUMAN_VERIFY_GUIDE.englishHeadline
+        )
+          .trim()
+          .slice(0, 160),
+        englishCondition: (
+          settings.humanVerifyGuide?.englishCondition ?? DEFAULT_HUMAN_VERIFY_GUIDE.englishCondition
+        )
+          .trim()
+          .slice(0, 300),
+      },
+      publicChannelUrl: (settings.publicChannelUrl || '').trim().slice(0, 500),
       dailyVipPrice: Math.max(0, Number(settings.dailyVipPrice) || 0),
       dailyVipCurrency: (settings.dailyVipCurrency || 'USD').trim().slice(0, 12),
       dailyVipDurationHours: Math.max(1, Math.min(720, Number(settings.dailyVipDurationHours) || 24)),
@@ -272,6 +354,71 @@ export async function saveChannelSettings(settings: ChannelSettings): Promise<vo
             },
           }
         : {}),
+      antiFraudConfig: {
+        enabled: settings.antiFraudConfig?.enabled !== false,
+        blockSameFingerprint: settings.antiFraudConfig?.blockSameFingerprint !== false,
+        blockSameIp: settings.antiFraudConfig?.blockSameIp !== false,
+        blockVpnProxy: settings.antiFraudConfig?.blockVpnProxy !== false,
+        blockVpsDatacenter: settings.antiFraudConfig?.blockVpsDatacenter !== false,
+        blockBotHeadless: settings.antiFraudConfig?.blockBotHeadless !== false,
+        autoWarnOnFraud: settings.antiFraudConfig?.autoWarnOnFraud !== false,
+        maxWarningsBeforeBlock: Math.max(
+          1,
+          Math.min(20, Math.floor(Number(settings.antiFraudConfig?.maxWarningsBeforeBlock ?? 2) || 2))
+        ),
+        defaultWarningMessage: (
+          settings.antiFraudConfig?.defaultWarningMessage || DEFAULT_ANTI_FRAUD_CONFIG.defaultWarningMessage
+        )
+          .trim()
+          .slice(0, 500),
+      },
+      contentProtection: {
+        enabled: settings.contentProtection?.enabled !== false,
+        blockDownloadTools: settings.contentProtection?.blockDownloadTools !== false,
+        blockScreenCapture: settings.contentProtection?.blockScreenCapture !== false,
+        blockAdBypass: settings.contentProtection?.blockAdBypass !== false,
+        useProtectedPlayer: settings.contentProtection?.useProtectedPlayer !== false,
+        dynamicWatermarkEnabled: settings.contentProtection?.dynamicWatermarkEnabled !== false,
+        notifyAdminOnViolation: settings.contentProtection?.notifyAdminOnViolation !== false,
+        notifyUserWarning: settings.contentProtection?.notifyUserWarning !== false,
+        autoLockAfterViolations: Math.max(
+          1,
+          Math.min(20, Math.floor(Number(settings.contentProtection?.autoLockAfterViolations ?? 3) || 3))
+        ),
+        warningMessage: (
+          settings.contentProtection?.warningMessage || DEFAULT_CONTENT_PROTECTION.warningMessage
+        )
+          .trim()
+          .slice(0, 500),
+      },
+      adRotationConfig: {
+        enabled: settings.adRotationConfig?.enabled !== false,
+        intervalMinutes: Math.max(
+          1,
+          Math.min(1440, Math.floor(Number(settings.adRotationConfig?.intervalMinutes ?? 5) || 5))
+        ),
+        mode:
+          settings.adRotationConfig?.mode === 'sequential'
+            ? 'sequential'
+            : DEFAULT_AD_ROTATION_CONFIG.mode,
+        applyToAds: settings.adRotationConfig?.applyToAds !== false,
+        applyToSponsors: settings.adRotationConfig?.applyToSponsors !== false,
+        applyToDistroKid: settings.adRotationConfig?.applyToDistroKid !== false,
+        rotateImages: settings.adRotationConfig?.rotateImages !== false,
+        rotateLinks: settings.adRotationConfig?.rotateLinks !== false,
+      },
+      communityEnabled: settings.communityEnabled !== false,
+      communityDailyLimit: Math.max(1, Math.min(10, Math.floor(Number(settings.communityDailyLimit ?? 2) || 2))),
+      communityReviewMinutes: Math.max(
+        1,
+        Math.min(1440, Math.floor(Number(settings.communityReviewMinutes ?? 60) || 60))
+      ),
+      annualSubscriptionDiscount: normalizeAnnualSubDiscount(
+        settings.annualSubscriptionDiscount || DEFAULT_ANNUAL_SUBSCRIPTION_DISCOUNT
+      ),
+      annualCoinGiveaway: normalizeAnnualGiveaway(
+        settings.annualCoinGiveaway || DEFAULT_ANNUAL_COIN_GIVEAWAY
+      ),
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'settings', 'channel'), payload);
@@ -377,6 +524,23 @@ export const subscribeAnnouncements = (
   onError?: (err: Error) => void
 ) => subscribePublicCollection<AnnouncementItem>('announcements', 'announcements', safeMode, cacheTtlMinutes, 50, onData, onError);
 
+// Lightweight fresh pull used when returning to tab or arriving via any old/new/chained Invite Link
+export async function fetchFreshMoviesAndAnnouncements(): Promise<{
+  movies: Movie[];
+  announcements: AnnouncementItem[];
+}> {
+  const [movSnap, annSnap] = await Promise.all([
+    getDocs(query(collection(db, 'movies'), orderBy('createdAt', 'desc'), limit(120))),
+    getDocs(query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(50))),
+  ]);
+  trackFirestoreOps({ reads: Math.max(1, movSnap.size) + Math.max(1, annSnap.size) });
+  const movies = movSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Movie);
+  const announcements = annSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as AnnouncementItem);
+  writeCachedCollection('movies', movies);
+  writeCachedCollection('announcements', announcements);
+  return { movies, announcements };
+}
+
 // ==================== MOVIES CRUD ====================
 export async function upsertMovie(movie: Omit<Movie, 'createdAt' | 'updatedAt'>, isNew: boolean): Promise<string> {
   const id = movie.id || generateDocumentId('mov');
@@ -398,7 +562,7 @@ export async function upsertMovie(movie: Omit<Movie, 'createdAt' | 'updatedAt'>,
       primaryUrl: (movie.primaryUrl || '').trim().slice(0, 1000),
       backupUrl: (movie.backupUrl || '').trim().slice(0, 1000),
       provider: movie.provider || 'google_drive',
-      episodes: (movie.episodes || []).slice(0, 100).map((ep) => ({
+      episodes: (movie.episodes || []).slice(0, 500).map((ep) => ({
         ...ep,
         coinPrice: Math.max(0, Math.min(1000000, Math.floor(Number(ep.coinPrice) || 0))),
       })),
@@ -448,10 +612,38 @@ export async function upsertAd(ad: Omit<AdItem, 'createdAt' | 'updatedAt'>, isNe
   const id = ad.id || generateDocumentId('ad');
   const path = `ads/${id}`;
   try {
+    const cleanImagePool: string[] = [];
+    let imagePoolBytes = 0;
+    if (Array.isArray(ad.imagePool)) {
+      for (const rawImg of ad.imagePool) {
+        if (cleanImagePool.length >= 200) break;
+        const trimmed = typeof rawImg === 'string' ? rawImg.trim().slice(0, 450000) : '';
+        if (!trimmed) continue;
+        if (imagePoolBytes + trimmed.length > 520000) break;
+        if (!cleanImagePool.includes(trimmed)) {
+          cleanImagePool.push(trimmed);
+          imagePoolBytes += trimmed.length;
+        }
+      }
+    }
+    const cleanLinkPool: string[] = [];
+    if (Array.isArray(ad.linkPool)) {
+      for (const rawLink of ad.linkPool) {
+        if (cleanLinkPool.length >= 500) break;
+        const trimmed = typeof rawLink === 'string' ? rawLink.trim().slice(0, 1000) : '';
+        if (!trimmed) continue;
+        if (!cleanLinkPool.includes(trimmed)) {
+          cleanLinkPool.push(trimmed);
+        }
+      }
+    }
+
     const payload = {
       title: ad.title.trim().slice(0, 160),
       imageUrl: (ad.imageUrl || '').slice(0, 450000),
+      imagePool: cleanImagePool,
       targetUrl: ad.targetUrl.trim().slice(0, 1000),
+      linkPool: cleanLinkPool,
       ctaText: (ad.ctaText || 'Visit Link').trim().slice(0, 60),
       sizePreset: ad.sizePreset,
       customWidth: Math.max(0, Math.min(3000, Number(ad.customWidth) || 0)),
@@ -462,6 +654,7 @@ export async function upsertAd(ad: Omit<AdItem, 'createdAt' | 'updatedAt'>, isNe
       isActive: Boolean(ad.isActive),
       startDate: (ad.startDate || '').slice(0, 40),
       endDate: (ad.endDate || '').slice(0, 40),
+      requiresHumanVerify: Boolean(ad.requiresHumanVerify),
       clicks: Math.max(0, Number(ad.clicks) || 0),
       updatedAt: serverTimestamp(),
     };
@@ -503,12 +696,40 @@ export async function upsertSponsor(sponsor: Omit<SponsorItem, 'createdAt' | 'up
   const id = sponsor.id || generateDocumentId('spn');
   const path = `sponsors/${id}`;
   try {
+    const cleanImagePool: string[] = [];
+    let imagePoolBytes = 0;
+    if (Array.isArray(sponsor.imagePool)) {
+      for (const rawImg of sponsor.imagePool) {
+        if (cleanImagePool.length >= 200) break;
+        const trimmed = typeof rawImg === 'string' ? rawImg.trim().slice(0, 450000) : '';
+        if (!trimmed) continue;
+        if (imagePoolBytes + trimmed.length > 520000) break;
+        if (!cleanImagePool.includes(trimmed)) {
+          cleanImagePool.push(trimmed);
+          imagePoolBytes += trimmed.length;
+        }
+      }
+    }
+    const cleanLinkPool: string[] = [];
+    if (Array.isArray(sponsor.linkPool)) {
+      for (const rawLink of sponsor.linkPool) {
+        if (cleanLinkPool.length >= 500) break;
+        const trimmed = typeof rawLink === 'string' ? rawLink.trim().slice(0, 1000) : '';
+        if (!trimmed) continue;
+        if (!cleanLinkPool.includes(trimmed)) {
+          cleanLinkPool.push(trimmed);
+        }
+      }
+    }
+
     const payload = {
       name: sponsor.name.trim().slice(0, 160),
       tagline: (sponsor.tagline || '').trim().slice(0, 240),
       tier: sponsor.tier,
       imageUrl: (sponsor.imageUrl || '').slice(0, 450000),
+      imagePool: cleanImagePool,
       targetUrl: sponsor.targetUrl.trim().slice(0, 1000),
+      linkPool: cleanLinkPool,
       sizePreset: sponsor.sizePreset,
       customWidth: Math.max(0, Math.min(3000, Number(sponsor.customWidth) || 0)),
       customHeight: Math.max(0, Math.min(3000, Number(sponsor.customHeight) || 0)),
@@ -1032,19 +1253,26 @@ export async function ensureUserWalletAndClaimReferral(params: {
   deviceId: string;
   referrerCode?: string | null;
   settings: ChannelSettings;
+  fraudProfile?: ClientFraudProfile | null;
 }): Promise<{
   wallet: UserWallet | null;
   referralAwarded: boolean;
   welcomeCoins: number;
   offline: boolean;
+  fraudBlocked?: boolean;
+  fraudReasons?: string[];
+  fraudWarning?: string;
 }> {
   const code = normalizeWalletCode(params.walletCode);
-  if (!code) return { wallet: null, referralAwarded: false, welcomeCoins: 0, offline: false };
+  if (!code) {
+    return { wallet: null, referralAwarded: false, welcomeCoins: 0, offline: false };
+  }
 
   const refCode = normalizeWalletCode(params.referrerCode);
   const referralEnabled = params.settings.referralEnabled !== false;
   const rewardCoins = Math.max(0, Math.floor(Number(params.settings.referralRewardCoins ?? 10) || 0));
   const welcomeCoins = Math.max(0, Math.floor(Number(params.settings.referralWelcomeCoins ?? 0) || 0));
+  const profile = params.fraudProfile || null;
 
   try {
     const walletRef = doc(db, 'wallets', code);
@@ -1053,19 +1281,80 @@ export async function ensureUserWalletAndClaimReferral(params: {
 
     let canClaimReferral = false;
     let referrerWallet: UserWallet | null = null;
+    let fraudBlocked = false;
+    let fraudReasons: string[] = [];
+    let fraudWarning = '';
+    let fpGuardKey = '';
+    let ipGuardKey = '';
+    let existingFpGuard: FraudGuardRecord | null = null;
+    let existingIpGuard: FraudGuardRecord | null = null;
 
-    if (referralEnabled && refCode && refCode !== code) {
-      const [existingRefClaim, referrerSnap] = await Promise.all([
-        getDoc(doc(db, 'referrals', params.deviceId)),
-        getDoc(doc(db, 'wallets', refCode)),
-      ]);
-      trackFirestoreOps({ reads: 2 });
-      if (!existingRefClaim.exists() && referrerSnap.exists()) {
-        const refData = referrerSnap.data() as Omit<UserWallet, 'id'>;
-        // Block self-referral even if walletCode differs on same device
-        if (refData.deviceId !== params.deviceId) {
-          canClaimReferral = true;
+    const isSelfSameCode = Boolean(refCode && refCode === code);
+
+    if (referralEnabled && refCode) {
+      if (isSelfSameCode) {
+        // Explicit self-invite using own link: never award coins; log alert if anti-fraud enabled
+        if (profile && params.settings.antiFraudConfig?.enabled !== false) {
+          fraudBlocked = true;
+          fraudReasons = ['ព្យាយាមបើកតំណ Invite របស់ខ្លួនឯង (Self-Invite Same Wallet)'];
+          fraudWarning =
+            params.settings.antiFraudConfig?.defaultWarningMessage ||
+            DEFAULT_ANTI_FRAUD_CONFIG.defaultWarningMessage;
+        }
+      } else {
+        fpGuardKey = profile?.fingerprintHash ? sanitizeGuardKey('fp', profile.fingerprintHash) : '';
+        const hasRealIp = Boolean(
+          profile?.ipAddress && profile.ipAddress !== 'unknown' && profile.ipAddress !== '127.0.0.1'
+        );
+        ipGuardKey = hasRealIp && profile ? sanitizeGuardKey('ip', profile.ipAddress) : '';
+
+        const [existingRefClaim, referrerSnap, fpSnap, ipSnap] = await Promise.all([
+          getDoc(doc(db, 'referrals', params.deviceId)),
+          getDoc(doc(db, 'wallets', refCode)),
+          fpGuardKey ? getDoc(doc(db, 'fraud_guards', fpGuardKey)) : Promise.resolve(null),
+          ipGuardKey ? getDoc(doc(db, 'fraud_guards', ipGuardKey)) : Promise.resolve(null),
+        ]);
+        trackFirestoreOps({
+          reads: 2 + (fpGuardKey ? 1 : 0) + (ipGuardKey ? 1 : 0),
+        });
+
+        if (fpSnap && fpSnap.exists()) {
+          existingFpGuard = { id: fpSnap.id, ...(fpSnap.data() as Omit<FraudGuardRecord, 'id'>) };
+        }
+        if (ipSnap && ipSnap.exists()) {
+          existingIpGuard = { id: ipSnap.id, ...(ipSnap.data() as Omit<FraudGuardRecord, 'id'>) };
+        }
+
+        if (!existingRefClaim.exists() && referrerSnap.exists()) {
+          const refData = referrerSnap.data() as Omit<UserWallet, 'id'>;
           referrerWallet = { id: referrerSnap.id, ...refData };
+
+          if (profile) {
+            const evalResult = evaluateReferralFraud({
+              config: params.settings.antiFraudConfig,
+              profile,
+              currentDeviceId: params.deviceId,
+              currentWalletCode: code,
+              referrerWallet,
+              existingFpGuard,
+              existingIpGuard,
+            });
+
+            if (evalResult.isFraud) {
+              fraudBlocked = true;
+              fraudReasons = evalResult.reasons;
+              fraudWarning = evalResult.warningMessage;
+              canClaimReferral = false;
+            } else if (refData.deviceId !== params.deviceId) {
+              canClaimReferral = true;
+            }
+          } else if (
+            refData.deviceId !== params.deviceId &&
+            !refData.isReferralBlocked &&
+            !refData.isWalletFrozen
+          ) {
+            canClaimReferral = true;
+          }
         }
       }
     }
@@ -1074,6 +1363,16 @@ export async function ensureUserWalletAndClaimReferral(params: {
     const batch = writeBatch(db);
     let writeOps = 0;
     let appliedWelcome = 0;
+
+    const telemetryFields = profile
+      ? {
+          lastDeviceType: profile.deviceType.slice(0, 60),
+          lastOs: profile.osName.slice(0, 80),
+          lastBrowser: profile.browserName.slice(0, 80),
+          lastIpAddress: profile.ipAddress.slice(0, 64),
+          lastFingerprintHash: profile.fingerprintHash.slice(0, 128),
+        }
+      : {};
 
     if (!existingSnap.exists()) {
       const initialBalance = canClaimReferral ? welcomeCoins : 0;
@@ -1101,13 +1400,90 @@ export async function ensureUserWalletAndClaimReferral(params: {
         referredByCode: canClaimReferral ? refCode : '',
         unlockedItems: [],
         recentTransactions: initialTransactions,
+        ...telemetryFields,
+        warningCount: 0,
+        warningMessage: '',
+        isReferralBlocked: false,
+        isWalletFrozen: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      writeOps++;
+    } else if (profile) {
+      const existingData = existingSnap.data() as Omit<UserWallet, 'id'>;
+      const needsTelemetrySync =
+        existingData.lastIpAddress !== telemetryFields.lastIpAddress ||
+        existingData.lastFingerprintHash !== telemetryFields.lastFingerprintHash ||
+        existingData.lastBrowser !== telemetryFields.lastBrowser ||
+        existingData.lastDeviceType !== telemetryFields.lastDeviceType;
+      if (needsTelemetrySync) {
+        batch.update(walletRef, {
+          ...telemetryFields,
+          updatedAt: serverTimestamp(),
+        });
+        writeOps++;
+      }
+    }
+
+    // Fraud Detected: Zero Gold Coins + Real-Time Alert to Admin Manager
+    if (fraudBlocked && profile && fraudReasons.length > 0) {
+      const alertId = generateDocumentId('frd');
+      const riskScore = Math.min(
+        100,
+        (profile.isVpn ? 45 : 0) +
+          (profile.isVps ? 50 : 0) +
+          (profile.isHeadless ? 60 : 0) +
+          (isSelfSameCode || Boolean(existingFpGuard) || referrerWallet?.deviceId === params.deviceId
+            ? 55
+            : 0) +
+          (Boolean(existingIpGuard) ||
+          (referrerWallet?.lastIpAddress && referrerWallet.lastIpAddress === profile.ipAddress)
+            ? 45
+            : 0)
+      );
+
+      batch.set(doc(db, 'fraud_alerts', alertId), {
+        eventType: 'referral_fraud',
+        suspectWalletCode: code,
+        suspectDeviceId: params.deviceId,
+        referrerWalletCode: refCode || '',
+        deviceType: profile.deviceType.slice(0, 60),
+        osName: profile.osName.slice(0, 80),
+        browserName: profile.browserName.slice(0, 80),
+        userAgent: profile.userAgent.slice(0, 380),
+        ipAddress: (profile.ipAddress || 'unknown').slice(0, 64),
+        country: (profile.country || 'Unknown').slice(0, 80),
+        isp: (profile.isp || 'Unknown').slice(0, 160),
+        fingerprintHash: (profile.fingerprintHash || 'unknown').slice(0, 128),
+        isVpn: Boolean(profile.isVpn),
+        isVps: Boolean(profile.isVps),
+        isHeadless: Boolean(profile.isHeadless),
+        isSameDeviceOrFp: Boolean(
+          isSelfSameCode ||
+            existingFpGuard ||
+            referrerWallet?.deviceId === params.deviceId ||
+            (referrerWallet?.lastFingerprintHash &&
+              referrerWallet.lastFingerprintHash === profile.fingerprintHash)
+        ),
+        isSameIp: Boolean(
+          existingIpGuard ||
+            (referrerWallet?.lastIpAddress &&
+              profile.ipAddress !== 'unknown' &&
+              referrerWallet.lastIpAddress === profile.ipAddress)
+        ),
+        riskScore: Math.max(30, riskScore),
+        reasons: fraudReasons.slice(0, 10),
+        status: 'open',
+        warningMessage: fraudWarning.slice(0, 500),
+        adminAction: '',
+        adminNote: '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       writeOps++;
     }
 
-    if (canClaimReferral && referrerWallet) {
+    if (canClaimReferral && referrerWallet && !fraudBlocked) {
       const referralDocRef = doc(db, 'referrals', params.deviceId);
       batch.set(referralDocRef, {
         referredDeviceId: params.deviceId,
@@ -1136,6 +1512,34 @@ export async function ensureUserWalletAndClaimReferral(params: {
         updatedAt: serverTimestamp(),
       });
       writeOps++;
+
+      // Record hardware fingerprint & IP guards so this device/IP cannot farm repeat referral coins
+      if (profile && fpGuardKey && !existingFpGuard) {
+        batch.set(doc(db, 'fraud_guards', fpGuardKey), {
+          guardType: 'fingerprint',
+          firstWalletCode: code,
+          firstDeviceId: params.deviceId,
+          deviceType: profile.deviceType.slice(0, 60),
+          osName: profile.osName.slice(0, 80),
+          browserName: profile.browserName.slice(0, 80),
+          ipAddress: (profile.ipAddress || 'unknown').slice(0, 64),
+          createdAt: serverTimestamp(),
+        });
+        writeOps++;
+      }
+      if (profile && ipGuardKey && !existingIpGuard) {
+        batch.set(doc(db, 'fraud_guards', ipGuardKey), {
+          guardType: 'ip',
+          firstWalletCode: code,
+          firstDeviceId: params.deviceId,
+          deviceType: profile.deviceType.slice(0, 60),
+          osName: profile.osName.slice(0, 80),
+          browserName: profile.browserName.slice(0, 80),
+          ipAddress: (profile.ipAddress || 'unknown').slice(0, 64),
+          createdAt: serverTimestamp(),
+        });
+        writeOps++;
+      }
     }
 
     if (writeOps > 0) {
@@ -1145,15 +1549,33 @@ export async function ensureUserWalletAndClaimReferral(params: {
 
     const latestSnap = await getDoc(walletRef);
     trackFirestoreOps({ reads: 1 });
-    const resolvedWallet = latestSnap.exists()
+    let resolvedWallet = latestSnap.exists()
       ? ({ id: latestSnap.id, ...(latestSnap.data() as Omit<UserWallet, 'id'>) } as UserWallet)
       : null;
+
+    if (resolvedWallet && (!resolvedWallet.shortCode || !/^[0-9]{4}$/.test(resolvedWallet.shortCode))) {
+      try {
+        const assignedCode = await assignUniqueShortCodeForWallet(
+          resolvedWallet.walletCode,
+          resolvedWallet.deviceId
+        );
+        if (assignedCode) {
+          resolvedWallet = { ...resolvedWallet, shortCode: assignedCode };
+        }
+      } catch {
+        // Non-blocking: will retry automatically on next visit or action
+      }
+    }
+
     if (resolvedWallet) writeCachedWallet(resolvedWallet);
     return {
       wallet: resolvedWallet,
-      referralAwarded: canClaimReferral,
+      referralAwarded: canClaimReferral && !fraudBlocked,
       welcomeCoins: appliedWelcome,
       offline: false,
+      fraudBlocked,
+      fraudReasons,
+      fraudWarning,
     };
   } catch (error) {
     if (isOfflineFirestoreError(error)) {
@@ -1174,6 +1596,12 @@ export async function unlockVideoWithCoins(params: {
   title: string;
   coinPrice: number;
 }): Promise<UserWallet> {
+  if (params.wallet.isWalletFrozen) {
+    throw new Error(
+      params.wallet.warningMessage ||
+        'កាបូបកាក់មាសរបស់អ្នកត្រូវបានបង្កកដោយ Admin Manager ដោយសារការល្មើសគោលការណ៍។'
+    );
+  }
   const cost = Math.max(1, Math.floor(params.coinPrice));
   if (params.wallet.unlockedItems.includes(params.unlockKey)) {
     return params.wallet;
@@ -1224,6 +1652,12 @@ export async function claimAdRewardCoins(params: {
   settings: ChannelSettings;
   adTitle: string;
 }): Promise<UserWallet> {
+  if (params.wallet.isWalletFrozen) {
+    throw new Error(
+      params.wallet.warningMessage ||
+        'កាបូបកាក់មាសរបស់អ្នកត្រូវបានបង្កកដោយ Admin Manager មិនអាចទទួលកាក់មាសបានទេ។'
+    );
+  }
   if (params.settings.adRewardEnabled === false) {
     throw new Error('កម្មវិធីរកកាក់មាសពីការមើល Ads ត្រូវបានបិទបណ្តោះអាសន្ន។');
   }
@@ -1513,6 +1947,799 @@ export async function adjustUserWalletCoinsAdmin(params: {
   }
 }
 
+// ==================== ADMIN ANTI-FRAUD ALERTS & USER MODERATION ====================
+export function subscribeAllFraudAlertsAdmin(
+  onData: (items: FraudAlertItem[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'fraud_alerts'), orderBy('createdAt', 'desc'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      trackFirestoreOps({ reads: Math.max(1, snap.size) });
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FraudAlertItem, 'id'>) })));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'fraud_alerts');
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function applyFraudActionAdmin(params: {
+  alert: FraudAlertItem;
+  targetWalletCode?: string;
+  action: 'warn' | 'block_referral' | 'freeze_wallet' | 'unblock_all' | 'dismiss';
+  warningMessage?: string;
+  deductCoins?: number;
+  adminNote?: string;
+}): Promise<void> {
+  const targetCode = normalizeWalletCode(
+    params.targetWalletCode || params.alert.referrerWalletCode || params.alert.suspectWalletCode
+  );
+  const nextStatus: FraudAlertStatus =
+    params.action === 'warn'
+      ? 'warned'
+      : params.action === 'block_referral' || params.action === 'freeze_wallet'
+        ? 'restricted'
+        : 'dismissed';
+
+  const cleanWarning = (params.warningMessage || params.alert.warningMessage || '').trim().slice(0, 500);
+  const cleanNote = (params.adminNote || '').trim().slice(0, 400);
+
+  try {
+    const batch = writeBatch(db);
+    let writeOps = 0;
+
+    batch.update(doc(db, 'fraud_alerts', params.alert.id), {
+      status: nextStatus,
+      warningMessage: cleanWarning,
+      adminAction: params.action,
+      adminNote: cleanNote,
+      updatedAt: serverTimestamp(),
+    });
+    writeOps++;
+
+    if (targetCode && params.action !== 'dismiss') {
+      const walletRef = doc(db, 'wallets', targetCode);
+      const walletSnap = await getDoc(walletRef);
+      trackFirestoreOps({ reads: 1 });
+
+      if (walletSnap.exists()) {
+        const w = walletSnap.data() as Omit<UserWallet, 'id'>;
+        const deduct = Math.max(0, Math.floor(Number(params.deductCoins || 0)));
+        const currentBalance = w.balance || 0;
+        const nextBalance = deduct > 0 ? Math.max(0, currentBalance - deduct) : currentBalance;
+        const actualDeducted = currentBalance - nextBalance;
+
+        let nextTransactions = w.recentTransactions || [];
+        if (actualDeducted > 0) {
+          const tx: CoinTransaction = {
+            id: generateDocumentId('tx'),
+            type: 'admin_deduct',
+            amount: -actualDeducted,
+            title: `Anti-Fraud Deduction (${params.action})`,
+            createdAtMs: Date.now(),
+          };
+          nextTransactions = [tx, ...nextTransactions].slice(0, 50);
+        }
+
+        if (params.action === 'unblock_all') {
+          batch.update(walletRef, {
+            warningMessage: '',
+            isReferralBlocked: false,
+            isWalletFrozen: false,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.update(walletRef, {
+            balance: nextBalance,
+            totalSpent: (w.totalSpent || 0) + actualDeducted,
+            recentTransactions: nextTransactions,
+            warningCount: (w.warningCount || 0) + 1,
+            warningMessage: cleanWarning,
+            isReferralBlocked:
+              params.action === 'block_referral' || params.action === 'freeze_wallet'
+                ? true
+                : Boolean(w.isReferralBlocked),
+            isWalletFrozen:
+              params.action === 'freeze_wallet' ? true : Boolean(w.isWalletFrozen),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        writeOps++;
+      }
+    }
+
+    await batch.commit();
+    trackFirestoreOps({ writes: writeOps });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `fraud_alerts/${params.alert.id}`);
+  }
+}
+
+export async function updateWalletFraudRestrictionAdmin(params: {
+  walletCode: string;
+  warningMessage: string;
+  isReferralBlocked: boolean;
+  isWalletFrozen: boolean;
+  resetWarnings?: boolean;
+}): Promise<void> {
+  const code = normalizeWalletCode(params.walletCode);
+  if (!code) return;
+  const path = `wallets/${code}`;
+  try {
+    const updatePayload: Record<string, unknown> = {
+      warningMessage: params.warningMessage.trim().slice(0, 500),
+      isReferralBlocked: Boolean(params.isReferralBlocked),
+      isWalletFrozen: Boolean(params.isWalletFrozen),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.resetWarnings) {
+      updatePayload.warningCount = 0;
+    }
+    await updateDoc(doc(db, 'wallets', code), updatePayload);
+    trackFirestoreOps({ writes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteFraudAlertAdmin(alertId: string): Promise<void> {
+  const path = `fraud_alerts/${alertId}`;
+  try {
+    await deleteDoc(doc(db, 'fraud_alerts', alertId));
+    trackFirestoreOps({ deletes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function reportSecurityViolation(params: {
+  eventType: Extract<
+    SecurityAlertEventType,
+    'piracy_download_tool' | 'screen_capture' | 'ad_bypass' | 'community_18plus_blocked'
+  >;
+  walletCode?: string;
+  deviceId: string;
+  reason: string;
+  contextTitle?: string;
+  warningMessage?: string;
+  fraudProfile?: ClientFraudProfile | null;
+}): Promise<boolean> {
+  const safeDeviceId = (params.deviceId || 'unknown_dev').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || 'unknown_dev';
+  const alertId = generateDocumentId('sec');
+  const profile = params.fraudProfile || null;
+  const riskScore =
+    params.eventType === 'piracy_download_tool'
+      ? 92
+      : params.eventType === 'community_18plus_blocked'
+        ? 95
+        : params.eventType === 'ad_bypass'
+          ? 88
+          : 80;
+  const reasons = [
+    params.reason.trim().slice(0, 220),
+    ...(params.contextTitle ? [`មាតិកា / Content: ${params.contextTitle.trim().slice(0, 120)}`] : []),
+  ].filter(Boolean);
+
+  try {
+    await setDoc(doc(db, 'fraud_alerts', alertId), {
+      eventType: params.eventType,
+      suspectWalletCode: normalizeWalletCode(params.walletCode || ''),
+      suspectDeviceId: safeDeviceId,
+      referrerWalletCode: '',
+      deviceType: (profile?.deviceType || 'Unknown Device').slice(0, 60),
+      osName: (profile?.osName || 'Unknown OS').slice(0, 80),
+      browserName: (profile?.browserName || 'Unknown Browser').slice(0, 80),
+      userAgent: (profile?.userAgent || (typeof navigator !== 'undefined' ? navigator.userAgent : '')).slice(0, 400),
+      ipAddress: (profile?.ipAddress || 'unknown').slice(0, 64),
+      country: (profile?.country || '').slice(0, 80),
+      isp: (profile?.isp || '').slice(0, 160),
+      fingerprintHash: (profile?.fingerprintHash || `fp_${safeDeviceId}`).slice(0, 128),
+      isVpn: Boolean(profile?.isVpn),
+      isVps: Boolean(profile?.isVps),
+      isHeadless: Boolean(profile?.isHeadless),
+      isSameDeviceOrFp: false,
+      isSameIp: false,
+      riskScore,
+      reasons: reasons.length > 0 ? reasons : ['Security violation detected'],
+      status: 'open',
+      warningMessage: (params.warningMessage || DEFAULT_CONTENT_PROTECTION.warningMessage).slice(0, 500),
+      adminAction: '',
+      adminNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ==================== UNIQUE 4-DIGIT USER SHORT CODE REGISTRY ====================
+function generateRandom4DigitString(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return String(1000 + (buf[0] % 9000));
+  }
+  return String(1000 + Math.floor(Math.random() * 9000));
+}
+
+export async function assignUniqueShortCodeForWallet(
+  walletCode: string,
+  deviceId: string
+): Promise<string> {
+  const code = normalizeWalletCode(walletCode);
+  if (!code) return '';
+
+  const walletRef = doc(db, 'wallets', code);
+  const existingSnap = await getDoc(walletRef);
+  trackFirestoreOps({ reads: 1 });
+  if (!existingSnap.exists()) return '';
+  const existingData = existingSnap.data() as Omit<UserWallet, 'id'>;
+  if (existingData.shortCode && /^[0-9]{4}$/.test(existingData.shortCode)) {
+    return existingData.shortCode;
+  }
+
+  for (let attempt = 0; attempt < 15; attempt++) {
+    const candidate = generateRandom4DigitString();
+    const regRef = doc(db, 'wallet_short_codes', candidate);
+    const regSnap = await getDoc(regRef);
+    trackFirestoreOps({ reads: 1 });
+    if (regSnap.exists()) continue;
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(regRef, {
+        shortCode: candidate,
+        walletCode: code,
+        deviceId: (deviceId || existingData.deviceId || 'dev_unknown').slice(0, 128),
+        createdAt: serverTimestamp(),
+      });
+      batch.update(walletRef, {
+        shortCode: candidate,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      trackFirestoreOps({ writes: 2 });
+      const cached = readCachedWallet(code);
+      if (cached) writeCachedWallet({ ...cached, shortCode: candidate });
+      return candidate;
+    } catch {
+      // Collision or race — try another 4-digit code
+    }
+  }
+  return '';
+}
+
+export async function lookupWalletByShortCode(rawShortCode: string): Promise<UserWallet | null> {
+  const cleaned = (rawShortCode || '').replace(/\D/g, '').slice(0, 4);
+  if (!/^[0-9]{4}$/.test(cleaned)) return null;
+  try {
+    const regSnap = await getDoc(doc(db, 'wallet_short_codes', cleaned));
+    trackFirestoreOps({ reads: 1 });
+    if (!regSnap.exists()) return null;
+    const regData = regSnap.data() as { walletCode?: string };
+    if (!regData.walletCode) return null;
+    return await lookupWalletByCode(regData.walletCode);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `wallet_short_codes/${cleaned}`);
+  }
+}
+
+// ==================== COMMUNITY STORIES ("រឿងទូទៅ") ====================
+export const subscribeCommunityPosts = (
+  safeMode: boolean,
+  cacheTtlMinutes: number,
+  onData: (items: CommunityPost[]) => void,
+  onError?: (err: Error) => void
+) =>
+  subscribePublicCollection<CommunityPost>(
+    'community_posts',
+    'community_posts',
+    safeMode,
+    cacheTtlMinutes,
+    120,
+    onData,
+    onError
+  );
+
+function detectVideoProviderFromUrl(url: string): VideoProvider {
+  const lower = url.toLowerCase();
+  if (lower.includes('drive.google.com') || lower.includes('docs.google.com')) return 'google_drive';
+  if (lower.includes('terabox') || lower.includes('1024tera') || lower.includes('4funbox')) return 'terabox';
+  return 'external';
+}
+
+export async function submitCommunityPost(params: {
+  wallet: UserWallet;
+  settings: ChannelSettings;
+  title: string;
+  khmerTitle?: string;
+  description?: string;
+  thumbnail?: string;
+  category: string;
+  videoUrl: string;
+  userAdUrl?: string;
+  userAdTitle?: string;
+  fraudProfile?: ClientFraudProfile | null;
+}): Promise<{ postId: string; reviewEligibleAtMs: number; updatedWallet: UserWallet }> {
+  if (params.settings.communityEnabled === false) {
+    throw new Error('មុខងារ រឿងទូទៅ ត្រូវបានបិទបណ្តោះអាសន្នដោយ Admin Manager។');
+  }
+  if (params.wallet.isWalletFrozen) {
+    throw new Error('កាបូបរបស់អ្នកត្រូវបានដាក់កម្រិត មិនអាចផុសរឿងបានទេ។');
+  }
+
+  const cleanTitle = params.title.trim().slice(0, 200);
+  const cleanKhmerTitle = (params.khmerTitle || '').trim().slice(0, 200);
+  const cleanDescription = (params.description || '').trim().slice(0, 1200);
+  const cleanThumbnail = (params.thumbnail || '').trim().slice(0, 450000);
+  const cleanCategory = (params.category || 'រឿងទូទៅ').trim().slice(0, 60) || 'រឿងទូទៅ';
+  const cleanVideoUrl = params.videoUrl.trim().slice(0, 1000);
+  const cleanUserAdUrl = (params.userAdUrl || '').trim().slice(0, 1000);
+  const cleanUserAdTitle = (params.userAdTitle || '').trim().slice(0, 140);
+
+  if (!cleanTitle) {
+    throw new Error('សូមបញ្ចូលចំណងជើងរឿងជាមុនសិន។');
+  }
+  if (!isValidExternalHttpUrl(cleanVideoUrl)) {
+    throw new Error('សូមបញ្ចូលតំណ Link វីដេអូត្រឹមត្រូវ (ចាប់ផ្តើមដោយ https:// ឬ http://)។');
+  }
+  if (cleanUserAdUrl && !isValidExternalHttpUrl(cleanUserAdUrl)) {
+    throw new Error('តំណ Link Ads របស់អ្នកមិនត្រឹមត្រូវទេ (ត្រូវចាប់ផ្តើមដោយ https:// ឬ http://)។');
+  }
+
+  // Automatic 18+ content & adult ad blocker — blocks BEFORE publishing & alerts Admin
+  const adultCheck = checkAdult18PlusContent({
+    title: cleanTitle,
+    khmerTitle: cleanKhmerTitle,
+    description: cleanDescription,
+    thumbnail: cleanThumbnail,
+    videoUrl: cleanVideoUrl,
+    userAdTitle: cleanUserAdTitle,
+    userAdUrl: cleanUserAdUrl,
+  });
+
+  if (adultCheck.blocked) {
+    void reportSecurityViolation({
+      eventType: 'community_18plus_blocked',
+      walletCode: params.wallet.walletCode,
+      deviceId: params.wallet.deviceId,
+      reason: `Auto-Blocked 18+ Community Submission: ${adultCheck.matchedTerms.join(', ')}`,
+      contextTitle: `${cleanTitle}${cleanUserAdUrl ? ` | Ad: ${cleanUserAdUrl.slice(0, 60)}` : ''}`,
+      warningMessage: adultCheck.reason,
+      fraudProfile: params.fraudProfile || null,
+    });
+    throw new Error(adultCheck.reason);
+  }
+
+  // Enforce daily posting limit (max 2 posts/day)
+  const dailyLimit = Math.max(1, Math.min(2, Math.floor(Number(params.settings.communityDailyLimit ?? 2) || 2)));
+  const todayKey = getTodayDateKey();
+  const currentDailyCount =
+    params.wallet.communityPostDateKey === todayKey ? params.wallet.communityPostDailyCount || 0 : 0;
+
+  if (currentDailyCount >= dailyLimit) {
+    throw new Error(
+      `អ្នកបានផុសគ្រប់ដែនកំណត់ប្រចាំថ្ងៃ (${dailyLimit}/${dailyLimit} រឿងក្នុង១ថ្ងៃ) ហើយ! សូមផុសម្តងទៀតថ្ងៃស្អែក។`
+    );
+  }
+
+  // Ensure user has a unique 4-digit shortCode before posting
+  let authorShortCode =
+    params.wallet.shortCode && /^[0-9]{4}$/.test(params.wallet.shortCode) ? params.wallet.shortCode : '';
+  if (!authorShortCode) {
+    authorShortCode = await assignUniqueShortCodeForWallet(params.wallet.walletCode, params.wallet.deviceId);
+  }
+  if (!authorShortCode || !/^[0-9]{4}$/.test(authorShortCode)) {
+    throw new Error('មិនទាន់អាចបង្កើតលេខកូដ ៤ ខ្ទង់បានទេ សូមសាកល្បងម្តងទៀត។');
+  }
+
+  const reviewMinutes = Math.max(60, Math.floor(Number(params.settings.communityReviewMinutes ?? 60) || 60));
+  // Add 30s safety buffer above 60m so server rule (>= request.time + 55m) always passes cleanly
+  const reviewEligibleAtMs = Date.now() + reviewMinutes * 60 * 1000 + 30000;
+  const nextDailyCount = currentDailyCount + 1;
+  const postId = generateDocumentId('cpost');
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'community_posts', postId), {
+    title: cleanTitle,
+    khmerTitle: cleanKhmerTitle,
+    description: cleanDescription,
+    thumbnail: cleanThumbnail,
+    category: cleanCategory,
+    videoUrl: cleanVideoUrl,
+    provider: detectVideoProviderFromUrl(cleanVideoUrl),
+    userAdUrl: cleanUserAdUrl,
+    userAdTitle: cleanUserAdTitle,
+    userAdClicks: 0,
+    authorWalletCode: params.wallet.walletCode,
+    authorShortCode,
+    authorDeviceId: params.wallet.deviceId,
+    postDateKey: todayKey,
+    status: 'pending_review',
+    reviewEligibleAtMs,
+    isAdultBlocked: false,
+    adultBlockReason: '',
+    adminNote: '',
+    views: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.update(doc(db, 'wallets', params.wallet.walletCode), {
+    communityPostDateKey: todayKey,
+    communityPostDailyCount: nextDailyCount,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    trackFirestoreOps({ writes: 2 });
+    clearAllCachedCollections();
+    const updatedWallet: UserWallet = {
+      ...params.wallet,
+      shortCode: authorShortCode,
+      communityPostDateKey: todayKey,
+      communityPostDailyCount: nextDailyCount,
+    };
+    writeCachedWallet(updatedWallet);
+    return { postId, reviewEligibleAtMs, updatedWallet };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `community_posts/${postId}`);
+  }
+}
+
+export async function moderateCommunityPostAdmin(params: {
+  postId: string;
+  status: CommunityPostStatus;
+  adminNote?: string;
+}): Promise<void> {
+  const path = `community_posts/${params.postId}`;
+  try {
+    const isBlocked = params.status === 'blocked_18plus';
+    await updateDoc(doc(db, 'community_posts', params.postId), {
+      status: params.status,
+      isAdultBlocked: isBlocked,
+      ...(isBlocked
+        ? { adultBlockReason: (params.adminNote || 'Blocked 18+ by Admin Manager').trim().slice(0, 300) }
+        : {}),
+      adminNote: (params.adminNote || '').trim().slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
+    clearAllCachedCollections();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCommunityPostAdmin(postId: string): Promise<void> {
+  const path = `community_posts/${postId}`;
+  try {
+    await deleteDoc(doc(db, 'community_posts', postId));
+    trackFirestoreOps({ deletes: 1 });
+    clearAllCachedCollections();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function incrementCommunityPostViews(postId: string, safeMode: boolean): Promise<void> {
+  if (safeMode) return;
+  try {
+    await updateDoc(doc(db, 'community_posts', postId), { views: increment(1) });
+    trackFirestoreOps({ writes: 1 });
+  } catch {
+    // non-blocking
+  }
+}
+
+export async function incrementCommunityPostUserAdClicks(postId: string, safeMode: boolean): Promise<void> {
+  if (safeMode) return;
+  try {
+    await updateDoc(doc(db, 'community_posts', postId), { userAdClicks: increment(1) });
+    trackFirestoreOps({ writes: 1 });
+  } catch {
+    // non-blocking
+  }
+}
+
+// ==================== ADMIN-ONLY 4-DIGIT COIN TRANSFERS & POP-UP CLAIM ====================
+export async function sendCoinsByShortCodeAdmin(params: {
+  shortCode: string;
+  amount: number;
+  title: string;
+  message: string;
+  source?: CoinTransferSource;
+  roundYear?: number;
+  knownWallet?: UserWallet | null;
+}): Promise<{ transferId: string; recipientWallet: UserWallet }> {
+  const cleanShortCode = params.shortCode.replace(/\D/g, '').slice(0, 4);
+  if (!/^[0-9]{4}$/.test(cleanShortCode)) {
+    throw new Error('សូមបញ្ចូលលេខកូដ ៤ ខ្ទង់របស់អ្នកប្រើប្រាស់ឱ្យបានត្រឹមត្រូវ (ឧ. 4829)។');
+  }
+  const amount = Math.floor(Number(params.amount));
+  if (!Number.isFinite(amount) || amount < 1 || amount > 100000000) {
+    throw new Error('ចំនួនកាក់មាសត្រូវតែធំជាង ឬស្មើ 1។');
+  }
+
+  const recipientWallet = params.knownWallet || (await lookupWalletByShortCode(cleanShortCode));
+  if (!recipientWallet) {
+    throw new Error(`រកមិនឃើញគណនីអ្នកប្រើប្រាស់ដែលមានលេខកូដ #${cleanShortCode} ទេ។`);
+  }
+
+  const transferId = generateDocumentId('gift');
+  const nextPendingIds = Array.from(
+    new Set([...(recipientWallet.pendingGiftIds || []), transferId])
+  ).slice(-50);
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'coin_transfers', transferId), {
+    recipientShortCode: cleanShortCode,
+    recipientWalletCode: recipientWallet.walletCode,
+    amount,
+    source: params.source || 'admin_direct',
+    title: (params.title || 'កាដូកាក់មាសពី Admin Manager').trim().slice(0, 160),
+    message: (params.message || 'Admin បានផ្ញើកាក់មាសជូនអ្នក! ចុចទទួលយកឥឡូវនេះ។').trim().slice(0, 500),
+    ...(params.roundYear ? { roundYear: params.roundYear } : {}),
+    status: 'pending_claim',
+    claimedAtMs: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.update(doc(db, 'wallets', recipientWallet.walletCode), {
+    pendingGiftIds: nextPendingIds,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    trackFirestoreOps({ writes: 2 });
+    return { transferId, recipientWallet };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `coin_transfers/${transferId}`);
+  }
+}
+
+export async function fetchPendingCoinTransfers(transferIds: string[]): Promise<CoinTransferItem[]> {
+  const uniqueIds = Array.from(new Set(transferIds.filter((id) => typeof id === 'string' && id.trim().length > 0))).slice(0, 20);
+  if (uniqueIds.length === 0) return [];
+  const results = await Promise.all(
+    uniqueIds.map(async (id) => {
+      try {
+        const snap = await getDoc(doc(db, 'coin_transfers', id));
+        trackFirestoreOps({ reads: 1 });
+        if (!snap.exists()) return null;
+        return { id: snap.id, ...(snap.data() as Omit<CoinTransferItem, 'id'>) } as CoinTransferItem;
+      } catch {
+        return null;
+      }
+    })
+  );
+  return results
+    .filter((item): item is CoinTransferItem => Boolean(item && item.status === 'pending_claim'))
+    .sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+}
+
+export async function claimCoinTransfer(params: {
+  wallet: UserWallet;
+  transfer: CoinTransferItem;
+}): Promise<UserWallet> {
+  if (params.wallet.isWalletFrozen) {
+    throw new Error('កាបូបរបស់អ្នកត្រូវបានបង្កកដោយ Admin មិនអាចទទួលកាក់មាសបានទេ។');
+  }
+  if (params.transfer.status !== 'pending_claim') {
+    throw new Error('កាដូកាក់មាសនេះត្រូវបានទទួលយករួចហើយ។');
+  }
+  if (params.transfer.recipientWalletCode !== params.wallet.walletCode) {
+    throw new Error('កាដូកាក់មាសនេះមិនមែនសម្រាប់កាបូបនេះទេ។');
+  }
+
+  const nowMs = Date.now();
+  const amount = Math.max(1, Math.floor(params.transfer.amount));
+  const nextBalance = (params.wallet.balance || 0) + amount;
+  const nextTotalEarned = (params.wallet.totalEarned || 0) + amount;
+  const nextPendingIds = (params.wallet.pendingGiftIds || []).filter((id) => id !== params.transfer.id);
+  const tx: CoinTransaction = {
+    id: generateDocumentId('tx'),
+    type: params.transfer.source === 'annual_giveaway' ? 'annual_giveaway_claim' : 'admin_gift_claim',
+    amount,
+    title:
+      params.transfer.source === 'annual_giveaway'
+        ? `រង្វាន់ចែកកាក់ប្រចាំឆ្នាំ: ${params.transfer.title}`.slice(0, 140)
+        : `កាដូពី Admin: ${params.transfer.title}`.slice(0, 140),
+    targetKey: params.transfer.id,
+    createdAtMs: nowMs,
+  };
+  const nextTransactions = [tx, ...(params.wallet.recentTransactions || [])].slice(0, 50);
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'coin_transfers', params.transfer.id), {
+    status: 'claimed',
+    claimedAtMs: nowMs,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'wallets', params.wallet.walletCode), {
+    balance: nextBalance,
+    totalEarned: nextTotalEarned,
+    pendingGiftIds: nextPendingIds,
+    lastClaimedTransferId: params.transfer.id,
+    recentTransactions: nextTransactions,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    trackFirestoreOps({ writes: 2 });
+    const updatedWallet: UserWallet = {
+      ...params.wallet,
+      balance: nextBalance,
+      totalEarned: nextTotalEarned,
+      pendingGiftIds: nextPendingIds,
+      lastClaimedTransferId: params.transfer.id,
+      recentTransactions: nextTransactions,
+    };
+    writeCachedWallet(updatedWallet);
+    return updatedWallet;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `coin_transfers/${params.transfer.id}`);
+  }
+}
+
+export function subscribeAllCoinTransfersAdmin(
+  onData: (items: CoinTransferItem[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'coin_transfers'), orderBy('createdAt', 'desc'), limit(150));
+  return onSnapshot(
+    q,
+    (snap) => {
+      trackFirestoreOps({ reads: Math.max(1, snap.size) });
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CoinTransferItem, 'id'>) })));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'coin_transfers');
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+// ==================== ANNUAL YEAR-END GOLD COIN GIVEAWAY ====================
+export const subscribeAnnualGiveawayRounds = (
+  safeMode: boolean,
+  cacheTtlMinutes: number,
+  onData: (items: AnnualGiveawayRound[]) => void,
+  onError?: (err: Error) => void
+) =>
+  subscribePublicCollection<AnnualGiveawayRound>(
+    'annual_giveaway_rounds',
+    'annual_giveaway_rounds',
+    safeMode,
+    cacheTtlMinutes,
+    25,
+    onData,
+    onError
+  );
+
+export async function executeAnnualGiveawayAdmin(params: {
+  config: AnnualCoinGiveawayConfig;
+  wallets: UserWallet[];
+  year: number;
+}): Promise<AnnualGiveawayRound> {
+  const normalized = normalizeAnnualGiveaway(params.config);
+
+  // Ensure wallets missing shortCode get one assigned before draw if needed
+  const preparedWallets: UserWallet[] = [];
+  for (const w of params.wallets) {
+    if (w.isWalletFrozen) continue;
+    if (w.shortCode && /^[0-9]{4}$/.test(w.shortCode)) {
+      preparedWallets.push(w);
+    } else {
+      try {
+        const assigned = await assignUniqueShortCodeForWallet(w.walletCode, w.deviceId);
+        if (assigned) preparedWallets.push({ ...w, shortCode: assigned });
+      } catch {
+        // skip if cannot assign
+      }
+    }
+  }
+
+  const distribution = generateRandomGiveawayDistribution(preparedWallets, normalized);
+  if (distribution.allocations.length === 0) {
+    throw new Error('មិនទាន់មានអ្នកប្រើប្រាស់ដែលមានលេខកូដ ៤ ខ្ទង់គ្រប់គ្រាន់សម្រាប់ចាប់រង្វាន់ទេ។');
+  }
+
+  const walletByCode = new Map(preparedWallets.map((w) => [w.walletCode, w]));
+  const roundId = generateDocumentId(`giveaway_${params.year}`);
+  const executedAtMs = Date.now();
+  const winnerEntries: AnnualGiveawayWinnerEntry[] = [];
+
+  // Process transfers + wallet pendingGiftIds in safe Firestore batch chunks (max 150 winners = 300 ops per batch)
+  const chunkSize = 150;
+  for (let i = 0; i < distribution.allocations.length; i += chunkSize) {
+    const chunk = distribution.allocations.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    let ops = 0;
+
+    for (const alloc of chunk) {
+      const targetWallet = walletByCode.get(alloc.walletCode);
+      if (!targetWallet) continue;
+      const transferId = generateDocumentId('gygift');
+      const nextPendingIds = Array.from(
+        new Set([...(targetWallet.pendingGiftIds || []), transferId])
+      ).slice(-50);
+
+      batch.set(doc(db, 'coin_transfers', transferId), {
+        recipientShortCode: alloc.shortCode,
+        recipientWalletCode: alloc.walletCode,
+        amount: alloc.amount,
+        source: 'annual_giveaway',
+        title: `${normalized.title} (${params.year})`.slice(0, 160),
+        message: normalized.messageTemplate.slice(0, 500),
+        roundYear: params.year,
+        status: 'pending_claim',
+        claimedAtMs: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.update(doc(db, 'wallets', alloc.walletCode), {
+        pendingGiftIds: nextPendingIds,
+        updatedAt: serverTimestamp(),
+      });
+      ops += 2;
+
+      winnerEntries.push({
+        shortCode: alloc.shortCode,
+        walletCode: alloc.walletCode,
+        amount: alloc.amount,
+        transferId,
+      });
+    }
+
+    if (ops > 0) {
+      await batch.commit();
+      trackFirestoreOps({ writes: ops });
+    }
+  }
+
+  const roundDoc: Omit<AnnualGiveawayRound, 'id'> = {
+    year: params.year,
+    title: normalized.title.slice(0, 160),
+    totalPoolCoins: distribution.totalPoolCoins,
+    totalDistributedCoins: distribution.totalDistributedCoins,
+    requestedWinnerCount: Math.min(500, normalized.winnerCount),
+    actualWinnerCount: winnerEntries.length,
+    winners: winnerEntries.slice(0, 500),
+    executedAtMs,
+    createdAt: serverTimestamp() as unknown as number,
+  };
+
+  try {
+    await setDoc(doc(db, 'annual_giveaway_rounds', roundId), {
+      ...roundDoc,
+      createdAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
+    clearAllCachedCollections();
+    return { id: roundId, ...roundDoc };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `annual_giveaway_rounds/${roundId}`);
+  }
+}
+
 // ==================== QUOTA TELEMETRY SYNC (ADMIN) ====================
 export async function syncQuotaMetricToFirestore(estimatedStorageBytes: number, autoThreshold: number): Promise<void> {
   const usage = trackFirestoreOps({ estimatedStorageBytes });
@@ -1643,6 +2870,10 @@ export async function exportFullFirestoreBackup(
     'wallets',
     'referrals',
     'coin_topup_requests',
+    'fraud_alerts',
+    'community_posts',
+    'coin_transfers',
+    'annual_giveaway_rounds',
   ] as const;
 
   const collectionsData: BackupSnapshot['collections'] = {
@@ -1658,6 +2889,10 @@ export async function exportFullFirestoreBackup(
     wallets: [],
     referrals: [],
     coin_topup_requests: [],
+    fraud_alerts: [],
+    community_posts: [],
+    coin_transfers: [],
+    annual_giveaway_rounds: [],
   };
   const counts: Record<string, number> = {};
   let totalReads = 0;
@@ -1682,7 +2917,7 @@ export async function exportFullFirestoreBackup(
 
   return {
     id: generateDocumentId('bkp'),
-    schemaVersion: 2,
+    schemaVersion: 3,
     exportedAt: new Date().toISOString(),
     source,
     counts,
@@ -1708,6 +2943,10 @@ export async function importFullFirestoreBackup(snapshot: BackupSnapshot): Promi
     'wallets',
     'referrals',
     'coin_topup_requests',
+    'fraud_alerts',
+    'community_posts',
+    'coin_transfers',
+    'annual_giveaway_rounds',
   ] as const;
 
   let restoredCount = 0;
@@ -1735,7 +2974,11 @@ export async function importFullFirestoreBackup(snapshot: BackupSnapshot): Promi
 
       if (colName === 'settings') {
         sanitized.updatedAt = serverTimestamp();
-      } else if (colName === 'announcements' || colName === 'referrals') {
+      } else if (
+        colName === 'announcements' ||
+        colName === 'referrals' ||
+        colName === 'annual_giveaway_rounds'
+      ) {
         sanitized.createdAt = serverTimestamp();
       } else {
         sanitized.createdAt = serverTimestamp();
@@ -1769,6 +3012,10 @@ export function getEstimatedStorageFromData(data: {
   wallets?: UserWallet[];
   referrals?: ReferralRecord[];
   coinTopUpRequests?: CoinTopUpRequestItem[];
+  fraudAlerts?: FraudAlertItem[];
+  communityPosts?: CommunityPost[];
+  coinTransfers?: CoinTransferItem[];
+  annualGiveawayRounds?: AnnualGiveawayRound[];
   settings?: ChannelSettings;
 }): number {
   const bytes = estimateJsonByteSize(data);

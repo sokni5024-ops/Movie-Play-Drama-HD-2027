@@ -1,7 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { Coins, Crown, Edit3, Pin, Plus, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ClipboardPaste,
+  Coins,
+  Crown,
+  Edit3,
+  FolderSearch,
+  Loader2,
+  Pin,
+  Plus,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { createAnnouncement, deleteMovie, upsertMovie } from '../../lib/firestoreService';
 import { generateDocumentId } from '../../lib/deviceVip';
+import {
+  parseSmartMoviePaste,
+  scanCloudFolderForMovie,
+  type SmartMovieParseResult,
+} from '../../lib/smartMovieParser';
 import { ImageSourceInput } from '../ImageSourceInput';
 import { SmartImage } from '../SmartImage';
 import type { Episode, Movie, VideoProvider } from '../../types/models';
@@ -69,11 +88,25 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
+  // Smart Auto-Fill (Paste Title & Links + Cloud Folder Scanner)
+  const [smartMode, setSmartMode] = useState<'paste' | 'folder'>('paste');
+  const [smartPasteText, setSmartPasteText] = useState('');
+  const [cloudFolderUrl, setCloudFolderUrl] = useState('');
+  const [scanningFolder, setScanningFolder] = useState(false);
+  const [smartSummary, setSmartSummary] = useState<{
+    message: string;
+    missingEnglish: boolean;
+    tone: 'success' | 'warn' | 'error';
+  } | null>(null);
+
   useEffect(() => {
     if (autoOpenNew) {
       setIsNew(true);
       setEditing(createEmptyMovieForm());
       setError(null);
+      setSmartPasteText('');
+      setCloudFolderUrl('');
+      setSmartSummary(null);
       onAutoOpenHandled?.();
     }
   }, [autoOpenNew, onAutoOpenHandled]);
@@ -82,6 +115,90 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
     setIsNew(true);
     setEditing(createEmptyMovieForm());
     setError(null);
+    setSmartPasteText('');
+    setCloudFolderUrl('');
+    setSmartSummary(null);
+  };
+
+  const applySmartParseResult = (parsed: SmartMovieParseResult) => {
+    setEditing((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        title: parsed.englishTitle || prev.title,
+        khmerTitle: parsed.khmerTitle || prev.khmerTitle,
+        year: parsed.year || prev.year,
+        quality: parsed.quality || prev.quality,
+        thumbnail: parsed.thumbnail || prev.thumbnail,
+        type: parsed.type,
+        provider: parsed.provider,
+        primaryUrl: parsed.primaryUrl || prev.primaryUrl,
+        episodes: parsed.episodes.length > 0 ? parsed.episodes : prev.episodes,
+      };
+    });
+
+    const parts: string[] = [];
+    if (parsed.khmerTitle) parts.push(`ខ្មែរ: "${parsed.khmerTitle}"`);
+    if (parsed.englishTitle) parts.push(`EN: "${parsed.englishTitle}"`);
+    parts.push(
+      parsed.type === 'series'
+        ? `Series ${parsed.episodes.length} ភាគ (ស្វ័យប្រវត្តិ)`
+        : parsed.stats.videoCount === 1
+          ? 'Single Movie (1 Link)'
+          : 'មិនទាន់មាន Link វីដេអូ'
+    );
+    if (parsed.stats.thumbnailFound) parts.push('Thumbnail ✓');
+
+    setSmartSummary({
+      message: `${parsed.stats.providerLabel} → ${parts.join(' · ')}`,
+      missingEnglish: parsed.missingEnglish,
+      tone: parsed.missingEnglish ? 'warn' : 'success',
+    });
+  };
+
+  const handleSmartPasteParse = async () => {
+    if (!smartPasteText.trim()) return;
+    const parsed = parseSmartMoviePaste(smartPasteText);
+
+    // If user pasted a Google Drive folder link directly into the paste box, scan it automatically!
+    if (parsed.detectedFolderUrl && parsed.stats.videoCount === 0) {
+      setCloudFolderUrl(parsed.detectedFolderUrl);
+      await handleScanCloudFolder(parsed.detectedFolderUrl, parsed);
+      return;
+    }
+
+    applySmartParseResult(parsed);
+  };
+
+  const handleScanCloudFolder = async (overrideUrl?: string, pasteFallback?: SmartMovieParseResult) => {
+    const targetUrl = (overrideUrl ?? cloudFolderUrl).trim();
+    if (!targetUrl) return;
+    setScanningFolder(true);
+    setSmartSummary(null);
+    try {
+      const scanned = await scanCloudFolderForMovie(targetUrl);
+      // Preserve any title/thumbnail pasted alongside the folder link
+      if (pasteFallback) {
+        if (!scanned.khmerTitle && pasteFallback.khmerTitle) scanned.khmerTitle = pasteFallback.khmerTitle;
+        if (!scanned.englishTitle && pasteFallback.englishTitle) {
+          scanned.englishTitle = pasteFallback.englishTitle;
+          scanned.missingEnglish = false;
+        }
+        if (!scanned.thumbnail && pasteFallback.thumbnail) {
+          scanned.thumbnail = pasteFallback.thumbnail;
+          scanned.stats.thumbnailFound = true;
+        }
+      }
+      applySmartParseResult(scanned);
+    } catch (err) {
+      setSmartSummary({
+        message: err instanceof Error ? err.message : 'មិនអាចស្កេន Cloud Folder បានទេ។',
+        missingEnglish: false,
+        tone: 'error',
+      });
+    } finally {
+      setScanningFolder(false);
+    }
   };
 
   const openEdit = (m: Movie) => {
@@ -105,7 +222,7 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
       provider: m.provider || 'google_drive',
       episodes: (m.episodes || []).map((ep) => ({ ...ep, coinPrice: Math.max(0, Number(ep.coinPrice) || 0) })),
       views: m.views || 0,
-      notifyUsers: false,
+      notifyUsers: true,
     });
     setError(null);
   };
@@ -185,15 +302,31 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
       );
 
       if (editing.notifyUsers) {
+        const displayTitle = editing.khmerTitle || editing.title;
+        const epCount = editing.episodes.length;
+        const annKind = isNew
+          ? editing.type === 'series'
+            ? 'new_episode'
+            : 'new_movie'
+          : editing.type === 'series'
+            ? 'new_episode'
+            : 'movie_update';
+        const annTitle = isNew
+          ? editing.type === 'series'
+            ? `រឿងភាគថ្មី៖ ${displayTitle}${epCount > 0 ? ` (${epCount} ភាគ)` : ''}`
+            : `រឿងថ្មី៖ ${displayTitle}`
+          : editing.type === 'series'
+            ? `Update រឿងភាគ៖ ${displayTitle}${epCount > 0 ? ` (${epCount} ភាគ)` : ''}`
+            : `Update រឿង៖ ${displayTitle}`;
+
         await createAnnouncement({
-          title:
-            editing.type === 'series'
-              ? `New Episode: ${editing.khmerTitle || editing.title}`
-              : `New Movie: ${editing.khmerTitle || editing.title}`,
+          title: annTitle,
           message:
             editing.description.slice(0, 180) ||
-            `Now available in ${editing.quality} via Google Drive & TeraBox.`,
-          kind: editing.type === 'series' ? 'new_episode' : 'new_movie',
+            (isNew
+              ? `មានរឿងថ្មី (${editing.quality}) តាម Google Drive & TeraBox — ចុចមើលឥឡូវនេះ!`
+              : `Admin បាន Update ទិន្នន័យរឿង "${displayTitle}" (${editing.quality}) រួចរាល់ — ចុចមើលឥឡូវនេះ!`),
+          kind: annKind,
           movieId: savedId,
         });
       }
@@ -281,6 +414,149 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
             </button>
           </div>
 
+          {/* ==================== SMART PASTE & CLOUD FOLDER AUTO-SCANNER ==================== */}
+          <div className="rounded-2xl border border-[#2AABEE]/35 bg-gradient-to-br from-[#2AABEE]/[0.07] via-slate-50 to-indigo-500/[0.04] dark:from-[#2AABEE]/10 dark:via-[#0E1621] dark:to-indigo-500/10 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                <Sparkles className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE]" />
+                បំពេញស្វ័យប្រវត្តិ (Smart Auto-Fill: Paste ឬ Scan Folder)
+              </div>
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setSmartMode('paste')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-semibold transition-colors ${
+                    smartMode === 'paste'
+                      ? 'bg-[#0088CC] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  Paste Title &amp; Links
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSmartMode('folder')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-semibold transition-colors ${
+                    smartMode === 'folder'
+                      ? 'bg-[#0088CC] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <FolderSearch className="w-3.5 h-3.5" />
+                  Scan Drive / TeraBox Folder
+                </button>
+              </div>
+            </div>
+
+            {smartMode === 'paste' ? (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Paste ចំណងជើងខ្មែរ/អង់គ្លេស + តំណ Thumbnail + តំណវីដេអូមិនកំណត់ចំនួនក្នុងប្រអប់តែមួយ។ ប្រព័ន្ធនឹងបំបែក Title ខ្មែរ/អង់គ្លេស ចាប់ Thumbnail និងបើមានវីដេអូចាប់ពី ២ ឡើងទៅ នឹង Add Episode &amp; ដាក់លេខភាគឱ្យស្វ័យប្រវត្តិ!
+                </p>
+                <textarea
+                  rows={4}
+                  value={smartPasteText}
+                  onChange={(e) => setSmartPasteText(e.target.value)}
+                  placeholder={`ឧទាហរណ៍:\nផ្កាឈូកមាស - The Golden Lotus (2026) 1080p\nThumbnail: https://drive.google.com/file/d/xxxx/view\nភាគ ១ https://drive.google.com/file/d/ep1/view\nភាគ ២ https://drive.google.com/file/d/ep2/view`}
+                  className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-slate-900 dark:text-slate-100"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={scanningFolder || !smartPasteText.trim()}
+                    onClick={() => void handleSmartPasteParse()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-bold disabled:opacity-50 transition-colors"
+                  >
+                    {scanningFolder ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    ស្កេន &amp; បំពេញស្វ័យប្រវត្តិ (Auto-Fill)
+                  </button>
+                  {smartPasteText && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSmartPasteText('');
+                        setSmartSummary(null);
+                      }}
+                      className="text-[11px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                    >
+                      សម្អាតប្រអប់
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Paste តំណ <strong>Google Drive Folder</strong> ឬ <strong>TeraBox Folder</strong> (Share ជា Public / Anyone with the link) → ប្រព័ន្ធនឹងស្កេនយកឈ្មោះ Folder (បំបែកខ្មែរ/អង់គ្លេស), រូប Poster, និងវីដេអូទាំងអស់តម្រៀបតាមលេខភាគដោយស្វ័យប្រវត្តិ!
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={cloudFolderUrl}
+                    onChange={(e) => setCloudFolderUrl(e.target.value)}
+                    placeholder="https://drive.google.com/drive/folders/... ឬ https://terabox.com/s/..."
+                    className="flex-1 px-3.5 py-2.5 text-xs rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B]"
+                  />
+                  <button
+                    type="button"
+                    disabled={scanningFolder || !cloudFolderUrl.trim()}
+                    onClick={() => void handleScanCloudFolder()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-bold whitespace-nowrap disabled:opacity-50"
+                  >
+                    {scanningFolder ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FolderSearch className="w-3.5 h-3.5" />
+                    )}
+                    {scanningFolder ? 'កំពុងស្កេន Folder...' : 'Scan Folder ស្វ័យប្រវត្តិ'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {smartSummary && (
+              <div
+                className={`rounded-xl p-3 text-xs space-y-1.5 border ${
+                  smartSummary.tone === 'error'
+                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                    : smartSummary.tone === 'warn'
+                      ? 'bg-amber-500/10 border-amber-500/35 text-amber-800 dark:text-amber-200'
+                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                <div className="flex items-start gap-2 font-semibold">
+                  {smartSummary.tone === 'error' || smartSummary.tone === 'warn' ? (
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  )}
+                  <span>{smartSummary.message}</span>
+                </div>
+                {smartSummary.missingEnglish && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pl-6 text-[11px]">
+                    <span>
+                      រកមិនឃើញចំណងជើងជាភាសាអង់គ្លេសទេ — សូមបញ្ចូល <strong>English Title</strong> ខាងក្រោមដោយខ្លួនឯង!
+                    </span>
+                    {editing.khmerTitle && !editing.title && (
+                      <button
+                        type="button"
+                        onClick={() => setEditing({ ...editing, title: editing.khmerTitle })}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold hover:bg-amber-400"
+                      >
+                        ប្រើចំណងជើងខ្មែរជំនួស
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
@@ -292,7 +568,11 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
                 value={editing.title}
                 onChange={(e) => setEditing({ ...editing, title: e.target.value })}
                 placeholder="e.g. The Golden Lotus Dynasty"
-                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-slate-50 dark:bg-[#0E1621] ${
+                  smartSummary?.missingEnglish && !editing.title
+                    ? 'border-amber-500 ring-2 ring-amber-500/25'
+                    : 'border-slate-200 dark:border-white/10'
+                }`}
               />
             </div>
 
@@ -505,9 +785,11 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
                 type="checkbox"
                 checked={editing.notifyUsers}
                 onChange={(e) => setEditing({ ...editing, notifyUsers: e.target.checked })}
-                className="rounded"
+                className="rounded accent-[#0088CC]"
               />
-              <span>Push Alert to User Notification Bell</span>
+              <span>
+                ជូនដំណឹងរឿងថ្មី / Update ទៅ User ទាំងអស់ (រួមទាំង Link Invite ចាស់-ថ្មី &amp; Share បន្តបន្ទាប់)
+              </span>
             </label>
           </div>
 

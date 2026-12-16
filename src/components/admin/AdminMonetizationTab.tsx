@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   ArrowDownUp,
   CheckCircle2,
   Disc3,
   Edit3,
   Globe,
   Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
   Split,
   Timer,
   Trash2,
@@ -23,19 +28,33 @@ import {
   upsertSponsor,
 } from '../../lib/firestoreService';
 import { normalizeEmbedUrl } from '../../lib/imageUtils';
-import { ASSET_IMAGES, STARTER_DISTROKID_CARDS } from '../../lib/seedData';
+import { generateUniqueCampaignName } from '../../lib/campaignNameGenerator';
+import {
+  ASSET_IMAGES,
+  DEFAULT_AD_ROTATION_CONFIG,
+  DEFAULT_HUMAN_VERIFY_GUIDE,
+  HUMAN_VERIFY_GUIDE_PRESETS,
+  RECOMMENDED_AD_ROTATION_PRESETS,
+  STARTER_DISTROKID_CARDS,
+} from '../../lib/seedData';
+import { BulkMediaImporter } from './BulkMediaImporter';
 import { DISTROKID_SIZE_INFO, DistroKidPromoCardView } from '../DistroKidPromoCards';
+import { HumanVerifyGuideCard } from '../HumanVerifyGuideCard';
 import { computePreLinkStepDurations, formatCountdownLabel } from '../PreLinkAdModal';
 import { ImageSourceInput } from '../ImageSourceInput';
 import type {
   AdCssAnimation,
   AdItem,
   AdPlacement,
+  AdRotationConfig,
   AdSizePreset,
   ChannelSettings,
   DistroKidCardAspectRatio,
   DistroKidCardPlacement,
   DistroKidPromoCard,
+  HumanVerifyGuideConfig,
+  HumanVerifyGuidePreset,
+  PreLinkHumanVerifyMode,
   PreLinkTimerSplitMode,
   PromoPlacement,
   PromoVideoItem,
@@ -77,8 +96,30 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
   const [step2Seconds, setStep2Seconds] = useState(settings.preLinkStep2Seconds ?? 10);
   const [requireScroll, setRequireScroll] = useState(settings.preLinkRequireScroll !== false);
   const [step2FallbackUrl, setStep2FallbackUrl] = useState(settings.preLinkStep2FallbackUrl || '');
+  const [humanVerifyMode, setHumanVerifyMode] = useState<PreLinkHumanVerifyMode>(
+    settings.preLinkHumanVerifyMode || 'auto_detect'
+  );
+  const [humanVerifyWaitSeconds, setHumanVerifyWaitSeconds] = useState(
+    settings.preLinkHumanVerifyWaitSeconds ?? 10
+  );
+  const [humanVerifyGuide, setHumanVerifyGuide] = useState<HumanVerifyGuideConfig>({
+    ...DEFAULT_HUMAN_VERIFY_GUIDE,
+    ...(settings.humanVerifyGuide || {}),
+  });
+  const [previewVerifyStage, setPreviewVerifyStage] = useState<'pending' | 'waiting' | 'verified'>(
+    'pending'
+  );
   const [savingTimer, setSavingTimer] = useState(false);
   const [timerSavedNotice, setTimerSavedNotice] = useState(false);
+
+  // Global 5-Minute Auto-Rotation Configuration (shared across all Ads, Sponsors & DistroKid)
+  const [rotationConfig, setRotationConfig] = useState<AdRotationConfig>({
+    ...DEFAULT_AD_ROTATION_CONFIG,
+    ...(settings.adRotationConfig || {}),
+  });
+  const [savingRotation, setSavingRotation] = useState(false);
+  const [rotationSavedNotice, setRotationSavedNotice] = useState(false);
+  const [bulkImporterKind, setBulkImporterKind] = useState<'ads' | 'sponsors' | null>(null);
 
   useEffect(() => {
     setCountdown(settings.preLinkCountdownSeconds ?? 10);
@@ -88,6 +129,16 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
     setStep2Seconds(settings.preLinkStep2Seconds ?? 10);
     setRequireScroll(settings.preLinkRequireScroll !== false);
     setStep2FallbackUrl(settings.preLinkStep2FallbackUrl || '');
+    setHumanVerifyMode(settings.preLinkHumanVerifyMode || 'auto_detect');
+    setHumanVerifyWaitSeconds(settings.preLinkHumanVerifyWaitSeconds ?? 10);
+    setHumanVerifyGuide({
+      ...DEFAULT_HUMAN_VERIFY_GUIDE,
+      ...(settings.humanVerifyGuide || {}),
+    });
+    setRotationConfig({
+      ...DEFAULT_AD_ROTATION_CONFIG,
+      ...(settings.adRotationConfig || {}),
+    });
   }, [settings]);
 
   const previewDurations = useMemo(
@@ -100,6 +151,11 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
         preLinkStep2Seconds: step2Seconds,
       }),
     [settings, countdown, step2Enabled, timerSplitMode, step2Seconds]
+  );
+
+  const allExistingCampaignNames = useMemo(
+    () => [...ads.map((a) => a.title), ...sponsors.map((s) => s.name)].filter(Boolean),
+    [ads, sponsors]
   );
 
   // Ad Form
@@ -133,11 +189,48 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
         preLinkStep2Seconds: Math.max(0, Math.min(600, Math.floor(Number(step2Seconds) || 0))),
         preLinkRequireScroll: requireScroll,
         preLinkStep2FallbackUrl: step2FallbackUrl.trim(),
+        preLinkHumanVerifyMode: humanVerifyMode,
+        preLinkHumanVerifyWaitSeconds: Math.max(
+          3,
+          Math.min(120, Math.floor(Number(humanVerifyWaitSeconds) || 10))
+        ),
+        humanVerifyGuide: {
+          enabled: humanVerifyGuide.enabled !== false,
+          preset: humanVerifyGuide.preset || 'character_guide',
+          customSymbol: (humanVerifyGuide.customSymbol || '👉').trim().slice(0, 16) || '👉',
+          customImageUrl: (humanVerifyGuide.customImageUrl || '').trim(),
+          khmerHeadline:
+            humanVerifyGuide.khmerHeadline.trim() || DEFAULT_HUMAN_VERIFY_GUIDE.khmerHeadline,
+          khmerCondition:
+            humanVerifyGuide.khmerCondition.trim() || DEFAULT_HUMAN_VERIFY_GUIDE.khmerCondition,
+          englishHeadline:
+            humanVerifyGuide.englishHeadline.trim() || DEFAULT_HUMAN_VERIFY_GUIDE.englishHeadline,
+          englishCondition:
+            humanVerifyGuide.englishCondition.trim() || DEFAULT_HUMAN_VERIFY_GUIDE.englishCondition,
+        },
       });
       setTimerSavedNotice(true);
       window.setTimeout(() => setTimerSavedNotice(false), 3000);
     } finally {
       setSavingTimer(false);
+    }
+  };
+
+  const handleSaveRotationConfig = async () => {
+    setSavingRotation(true);
+    setRotationSavedNotice(false);
+    try {
+      await saveChannelSettings({
+        ...settings,
+        adRotationConfig: {
+          ...rotationConfig,
+          intervalMinutes: Math.max(1, Math.min(1440, Math.floor(Number(rotationConfig.intervalMinutes) || 5))),
+        },
+      });
+      setRotationSavedNotice(true);
+      window.setTimeout(() => setRotationSavedNotice(false), 3000);
+    } finally {
+      setSavingRotation(false);
     }
   };
 
@@ -201,6 +294,179 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* ==================== GLOBAL 5-MIN AUTO-ROTATION CARD (ALL ADS & SPONSORS) ==================== */}
+      <div className="rounded-2xl border border-emerald-500/35 bg-gradient-to-br from-emerald-500/[0.06] via-white to-[#2AABEE]/[0.05] dark:from-emerald-500/10 dark:via-[#17212B] dark:to-[#2AABEE]/10 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+              <RefreshCw className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">
+                ប្តូររូបភាព Banner &amp; Random Ads / Sponsor ស្វ័យប្រវត្តិ (កំណត់តែម្តង · ប្រើរួមទាំងអស់)
+              </div>
+              <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                ប្តូររូបភាព Banner និង Random តំណ Ads / Sponsor ស្វ័យប្រវត្តិរៀងរាល់ <strong>{rotationConfig.intervalMinutes} នាទីម្តង</strong> ដើម្បីកុំឱ្យ User ធុញទ្រាន់នឹងរូបភាពដដែលៗ!
+              </div>
+            </div>
+          </div>
+
+          <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-emerald-500/35 bg-white dark:bg-[#0E1621] text-xs font-bold cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={rotationConfig.enabled}
+              onChange={(e) => setRotationConfig({ ...rotationConfig, enabled: e.target.checked })}
+              className="accent-emerald-600"
+            />
+            <span>បើក Auto-Rotate</span>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div className="p-3.5 rounded-xl bg-white/80 dark:bg-[#0E1621] border border-slate-200 dark:border-white/10 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-slate-800 dark:text-white">
+                រយៈពេលប្តូរស្វ័យប្រវត្តិ (សេរី ឬ តាមការ Recommend)
+              </span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={1440}
+                  value={rotationConfig.intervalMinutes}
+                  onChange={(e) =>
+                    setRotationConfig({
+                      ...rotationConfig,
+                      intervalMinutes: Math.max(1, Math.min(1440, Number(e.target.value) || 5)),
+                    })
+                  }
+                  className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#17212B] font-mono text-xs font-bold"
+                />
+                <span className="text-slate-500 font-semibold">នាទី</span>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {RECOMMENDED_AD_ROTATION_PRESETS.map((preset) => (
+                <button
+                  key={preset.minutes}
+                  type="button"
+                  onClick={() => setRotationConfig({ ...rotationConfig, intervalMinutes: preset.minutes })}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                    rotationConfig.intervalMinutes === preset.minutes
+                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#17212B] text-slate-600 dark:text-slate-300 hover:border-emerald-400'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-white/80 dark:bg-[#0E1621] border border-slate-200 dark:border-white/10 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-slate-800 dark:text-white">របៀបប្តូរ (Rotation Mode)</span>
+              <div className="inline-flex rounded-lg border border-slate-200 dark:border-white/10 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setRotationConfig({ ...rotationConfig, mode: 'random' })}
+                  className={`px-3 py-1 font-semibold ${
+                    rotationConfig.mode === 'random'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-50 dark:bg-[#17212B] text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Random (ណែនាំ)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRotationConfig({ ...rotationConfig, mode: 'sequential' })}
+                  className={`px-3 py-1 font-semibold ${
+                    rotationConfig.mode === 'sequential'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-50 dark:bg-[#17212B] text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  តាមលំដាប់ (Sequential)
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-3 text-[11px]">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rotationConfig.applyToAds}
+                  onChange={(e) => setRotationConfig({ ...rotationConfig, applyToAds: e.target.checked })}
+                  className="accent-emerald-600"
+                />
+                <span>Ads ទាំងអស់</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rotationConfig.applyToSponsors}
+                  onChange={(e) =>
+                    setRotationConfig({ ...rotationConfig, applyToSponsors: e.target.checked })
+                  }
+                  className="accent-emerald-600"
+                />
+                <span>Sponsors ទាំងអស់</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rotationConfig.applyToDistroKid}
+                  onChange={(e) =>
+                    setRotationConfig({ ...rotationConfig, applyToDistroKid: e.target.checked })
+                  }
+                  className="accent-emerald-600"
+                />
+                <span>DistroKid Cards</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rotationConfig.rotateImages}
+                  onChange={(e) =>
+                    setRotationConfig({ ...rotationConfig, rotateImages: e.target.checked })
+                  }
+                  className="accent-emerald-600"
+                />
+                <span>ប្តូររូបភាព</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rotationConfig.rotateLinks}
+                  onChange={(e) =>
+                    setRotationConfig({ ...rotationConfig, rotateLinks: e.target.checked })
+                  }
+                  className="accent-emerald-600"
+                />
+                <span>ប្តូរតំណ Link</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-3">
+          {rotationSavedNotice && (
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+              <CheckCircle2 className="w-4 h-4" />
+              បានរក្សាទុកការកំណត់ Auto-Rotate!
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={savingRotation}
+            onClick={() => void handleSaveRotationConfig()}
+            className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm transition-colors"
+          >
+            {savingRotation ? 'កំពុងរក្សាទុក...' : 'រក្សាទុក Auto-Rotate ទាំងអស់'}
+          </button>
+        </div>
+      </div>
+
       {/* 2-Step Pre-Link & Ad Website Visit Timer Configuration */}
       <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -370,6 +636,45 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
               </label>
             )}
 
+            {step2Enabled && (
+              <div className="p-3 rounded-xl border border-sky-500/30 bg-sky-50/70 dark:bg-[#0088CC]/10 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                  <ShieldCheck className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE]" />
+                  លក្ខខណ្ឌ "Verify you are human" (រង់ចាំ {humanVerifyWaitSeconds}s ក្រោយចុច Verify)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className="text-[11px] space-y-1">
+                    <span className="text-slate-600 dark:text-slate-300 font-medium">របៀបដំណើរការ</span>
+                    <select
+                      value={humanVerifyMode}
+                      onChange={(e) => setHumanVerifyMode(e.target.value as PreLinkHumanVerifyMode)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-xs font-medium"
+                    >
+                      <option value="auto_detect">Auto-Detect (ណែនាំ · ទាល់តែមាន Verify ទើបជាប់ 10s)</option>
+                      <option value="always_require">Always Require (តម្រូវ Verify គ្រប់ Ads)</option>
+                      <option value="off">Off (បិទ)</option>
+                    </select>
+                  </label>
+                  <label className="text-[11px] space-y-1">
+                    <span className="text-slate-600 dark:text-slate-300 font-medium">រយៈពេលរង់ចាំក្រោយចុច Verify (វិនាទី)</span>
+                    <input
+                      type="number"
+                      min={3}
+                      max={120}
+                      value={humanVerifyWaitSeconds}
+                      onChange={(e) =>
+                        setHumanVerifyWaitSeconds(Math.max(3, Math.min(120, Number(e.target.value) || 10)))
+                      }
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] font-mono text-xs font-bold"
+                    />
+                  </label>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  បើ Ads មានផ្ទាំង Verify you are human User ដាច់ខាតត្រូវចុច Verify ហើយរង់ចាំ {humanVerifyWaitSeconds}s ទើបចុច Back · Continue បាន។ បើគ្មានទេ ចុច Back បានធម្មតា។
+                </p>
+              </div>
+            )}
+
             <label className="inline-flex items-center gap-2 px-1 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
@@ -411,11 +716,285 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                 onClick={() => void handleSavePreLinkTimer()}
                 className="px-5 py-2.5 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-semibold whitespace-nowrap shadow-sm transition-colors"
               >
-                {savingTimer ? 'កំពុងរក្សាទុក...' : 'រក្សាទុកការកំណត់ Timer'}
+                {savingTimer ? 'កំពុងរក្សាទុក...' : 'រក្សាទុកការកំណត់ Timer & Verify Guide'}
               </button>
             </div>
           </div>
         </div>
+
+        {/* Pointing Character / Symbol & Bilingual Speech Bubble Customizer */}
+        {step2Enabled && humanVerifyMode !== 'off' && (
+          <div className="rounded-2xl border border-amber-500/35 bg-amber-50/40 dark:bg-[#0E1621] p-4 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                    តួអង្គចង្អុលប្រអប់ Verify &amp; អក្សរណែនាំលើក្បាល (Khmer + English)
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    កំណត់ដោយសេរី៖ ជ្រើសតួអង្គ និមិត្តសញ្ញា Emoji ឬ Upload រូបតួអង្គផ្ទាល់ខ្លួន ព្រមទាំងកែអក្សរណែនាំលើក្បាលទាំងខ្មែរ និង English។
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={humanVerifyGuide.enabled}
+                    onChange={(e) =>
+                      setHumanVerifyGuide((prev) => ({ ...prev, enabled: e.target.checked }))
+                    }
+                    className="accent-amber-500"
+                  />
+                  <span>បង្ហាញតួអង្គណែនាំ</span>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => setHumanVerifyGuide({ ...DEFAULT_HUMAN_VERIFY_GUIDE })}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] hover:border-amber-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  លំនាំដើម (ណែនាំ)
+                </button>
+              </div>
+            </div>
+
+            {humanVerifyGuide.enabled && (
+              <div className="space-y-4">
+                {/* 8-option Character / Symbol / Custom selector */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    ជ្រើសរើសតួអង្គ ឬ និមិត្តសញ្ញាចង្អុល (Character / Symbol Preset)
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {HUMAN_VERIFY_GUIDE_PRESETS.map((opt) => {
+                      const active = humanVerifyGuide.preset === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            setHumanVerifyGuide((prev) => ({
+                              ...prev,
+                              preset: opt.id as HumanVerifyGuidePreset,
+                            }))
+                          }
+                          className={`text-left p-2.5 rounded-xl border transition-all ${
+                            active
+                              ? 'border-amber-500 bg-amber-500/15 ring-1 ring-amber-500/50'
+                              : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] hover:border-amber-400/60'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] font-bold uppercase tracking-wide text-[#0088CC] dark:text-[#2AABEE]">
+                              {opt.previewBadge}
+                            </span>
+                            {active && (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                            )}
+                          </div>
+                          <div className="text-xs font-bold text-slate-900 dark:text-white mt-1 leading-tight">
+                            {opt.labelKh}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                            {opt.labelEn}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Custom Symbol Input */}
+                {humanVerifyGuide.preset === 'custom_symbol' && (
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] space-y-2">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <label className="text-xs space-y-1">
+                        <span className="block font-semibold text-slate-700 dark:text-slate-200">
+                          បញ្ចូល Emoji ឬ និមិត្តសញ្ញាសេរី
+                        </span>
+                        <input
+                          type="text"
+                          maxLength={16}
+                          value={humanVerifyGuide.customSymbol || ''}
+                          onChange={(e) =>
+                            setHumanVerifyGuide((prev) => ({
+                              ...prev,
+                              customSymbol: e.target.value,
+                            }))
+                          }
+                          placeholder="👉"
+                          className="w-36 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-base font-bold text-center"
+                        />
+                      </label>
+                      <div className="space-y-1">
+                        <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          ជ្រើសរហ័ស:
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {['👉', '👇', '🛡️', '🎬', '🤖', '⭐', '✅', '🔔'].map((sym) => (
+                            <button
+                              key={sym}
+                              type="button"
+                              onClick={() =>
+                                setHumanVerifyGuide((prev) => ({ ...prev, customSymbol: sym }))
+                              }
+                              className={`w-9 h-9 rounded-lg border text-base flex items-center justify-center transition-colors ${
+                                humanVerifyGuide.customSymbol === sym
+                                  ? 'border-amber-500 bg-amber-500/15'
+                                  : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] hover:border-amber-400'
+                              }`}
+                            >
+                              {sym}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Custom Character Image URL / Upload */}
+                {humanVerifyGuide.preset === 'custom_image' && (
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B]">
+                    <ImageSourceInput
+                      label="រូបភាពតួអង្គផ្ទាល់ខ្លួន (Character Image URL ឬ Upload ហ្វ្រី)"
+                      value={humanVerifyGuide.customImageUrl || ''}
+                      onChange={(val) =>
+                        setHumanVerifyGuide((prev) => ({ ...prev, customImageUrl: val }))
+                      }
+                      maxWidth={400}
+                      maxHeight={400}
+                    />
+                  </div>
+                )}
+
+                {/* Bilingual Speech Bubble Text Fields */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] space-y-2">
+                    <div className="text-[11px] font-bold text-slate-800 dark:text-white">
+                      អក្សរភាសាខ្មែរ (លើក្បាលតួអង្គ)
+                    </div>
+                    <label className="block space-y-1 text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400">ចំណងជើងខ្លី (Khmer Headline)</span>
+                      <input
+                        type="text"
+                        maxLength={220}
+                        value={humanVerifyGuide.khmerHeadline}
+                        onChange={(e) =>
+                          setHumanVerifyGuide((prev) => ({ ...prev, khmerHeadline: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-xs font-semibold"
+                      />
+                    </label>
+                    <label className="block space-y-1 text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        លក្ខខណ្ឌច្បាស់លាស់ (ប្រើ {'{seconds}'} សម្រាប់វិនាទីរង់ចាំ)
+                      </span>
+                      <textarea
+                        rows={2}
+                        maxLength={400}
+                        value={humanVerifyGuide.khmerCondition}
+                        onChange={(e) =>
+                          setHumanVerifyGuide((prev) => ({ ...prev, khmerCondition: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-xs"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] space-y-2">
+                    <div className="text-[11px] font-bold text-[#0088CC] dark:text-[#2AABEE]">
+                      English Instructions (Above Character Head)
+                    </div>
+                    <label className="block space-y-1 text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400">English Headline</span>
+                      <input
+                        type="text"
+                        maxLength={220}
+                        value={humanVerifyGuide.englishHeadline}
+                        onChange={(e) =>
+                          setHumanVerifyGuide((prev) => ({
+                            ...prev,
+                            englishHeadline: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-xs font-semibold"
+                      />
+                    </label>
+                    <label className="block space-y-1 text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        English Conditions (use {'{seconds}'} for wait seconds)
+                      </span>
+                      <textarea
+                        rows={2}
+                        maxLength={400}
+                        value={humanVerifyGuide.englishCondition}
+                        onChange={(e) =>
+                          setHumanVerifyGuide((prev) => ({
+                            ...prev,
+                            englishCondition: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-xs"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Live Interactive Preview */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                      មើលទម្រង់ជាក់ស្តែង (Live Interactive Preview)
+                    </span>
+                    <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10">
+                      {(
+                        [
+                          { id: 'pending', label: '1. Pending' },
+                          { id: 'waiting', label: '2. Waiting' },
+                          { id: 'verified', label: '3. Verified' },
+                        ] as const
+                      ).map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setPreviewVerifyStage(st.id)}
+                          className={`px-2 py-1 rounded-md text-[10px] font-bold transition-colors ${
+                            previewVerifyStage === st.id
+                              ? 'bg-[#0088CC] text-white'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <HumanVerifyGuideCard
+                    config={humanVerifyGuide}
+                    stage={previewVerifyStage}
+                    waitSeconds={humanVerifyWaitSeconds}
+                    waitLeft={Math.max(1, Math.ceil(humanVerifyWaitSeconds / 2))}
+                    providerLabel="Google Drive"
+                    previewMode
+                    onClickVerify={() =>
+                      setPreviewVerifyStage((prev) =>
+                        prev === 'pending' ? 'waiting' : prev === 'waiting' ? 'verified' : 'pending'
+                      )
+                    }
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Sub-Tabs */}
@@ -446,101 +1025,140 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (subTab === 'ads') {
-              setAdIsNew(true);
-              setAdForm({
-                id: '',
-                title: '',
-                imageUrl: '',
-                targetUrl: 'https://',
-                ctaText: 'Visit Now',
-                sizePreset: '728x90',
-                customWidth: 0,
-                customHeight: 0,
-                placement: 'pre_link',
-                inFeedInterval: 3,
-                cssAnimation: 'none',
-                isActive: true,
-                startDate: '',
-                endDate: '',
-                clicks: 0,
-              });
-            } else if (subTab === 'sponsors') {
-              setSponsorIsNew(true);
-              setSponsorForm({
-                id: '',
-                name: '',
-                tagline: '',
-                tier: 'gold',
-                imageUrl: '',
-                targetUrl: 'https://',
-                sizePreset: 'full_width',
-                customWidth: 0,
-                customHeight: 0,
-                placement: 'pre_link',
-                inFeedInterval: 3,
-                isActive: true,
-                clicks: 0,
-              });
-            } else if (subTab === 'promos') {
-              setPromoIsNew(true);
-              setPromoForm({
-                id: '',
-                title: '',
-                description: '',
-                videoUrl: 'https://',
-                embedUrl: '',
-                thumbnailUrl: '',
-                placement: 'both',
-                isActive: true,
-                clicks: 0,
-              });
-            } else {
-              setDkIsNew(true);
-              setDkForm({
-                id: '',
-                title: '',
-                artistName: '',
-                badgeText: 'NEW RELEASE',
-                ctaText: 'Listen Now / DistroKid Link',
-                imageUrl: ASSET_IMAGES.distroKidPromoSample,
-                aspectRatio: '9:16',
-                customWidth: 0,
-                customHeight: 0,
-                primaryUrl: 'https://distrokid.com/hyperfollow/',
-                spotifyUrl: '',
-                appleMusicUrl: '',
-                youtubeUrl: '',
-                placement: 'all',
-                inFeedInterval: 4,
-                cssAnimation: 'none',
-                startDate: '',
-                endDate: '',
-                isActive: true,
-                clicks: 0,
-              });
-            }
-          }}
-          className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-white text-xs font-semibold whitespace-nowrap min-h-[42px] ${
-            subTab === 'distrokid'
-              ? 'bg-emerald-600 hover:bg-emerald-500'
-              : 'bg-[#0088CC] hover:bg-[#0077B3]'
-          }`}
-        >
-          <Plus className="w-4 h-4" />
-          Add{' '}
-          {subTab === 'ads'
-            ? 'Ad'
-            : subTab === 'sponsors'
-            ? 'Sponsor'
-            : subTab === 'promos'
-            ? 'Promo Video'
-            : 'DistroKid Card'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {(subTab === 'ads' || subTab === 'sponsors') && (
+            <button
+              type="button"
+              onClick={() =>
+                setBulkImporterKind((prev) => (prev === subTab ? null : subTab))
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap min-h-[42px]"
+            >
+              <Archive className="w-4 h-4" />
+              Bulk Import (Links · .txt · Folder · ZIP/RAR)
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setBulkImporterKind(null);
+              if (subTab === 'ads') {
+                setAdIsNew(true);
+                setAdForm({
+                  id: '',
+                  title: generateUniqueCampaignName({
+                    kind: 'ads',
+                    placement: 'pre_link',
+                    existingNames: allExistingCampaignNames,
+                  }),
+                  imageUrl: '',
+                  imagePool: [],
+                  targetUrl: 'https://',
+                  linkPool: [],
+                  ctaText: 'Visit Now',
+                  sizePreset: '728x90',
+                  customWidth: 0,
+                  customHeight: 0,
+                  placement: 'pre_link',
+                  inFeedInterval: 3,
+                  cssAnimation: 'none',
+                  isActive: true,
+                  startDate: '',
+                  endDate: '',
+                  requiresHumanVerify: false,
+                  clicks: 0,
+                });
+              } else if (subTab === 'sponsors') {
+                setSponsorIsNew(true);
+                setSponsorForm({
+                  id: '',
+                  name: generateUniqueCampaignName({
+                    kind: 'sponsors',
+                    placement: 'pre_link',
+                    sponsorTier: 'gold',
+                    existingNames: allExistingCampaignNames,
+                  }),
+                  tagline: '',
+                  tier: 'gold',
+                  imageUrl: '',
+                  imagePool: [],
+                  targetUrl: 'https://',
+                  linkPool: [],
+                  sizePreset: 'full_width',
+                  customWidth: 0,
+                  customHeight: 0,
+                  placement: 'pre_link',
+                  inFeedInterval: 3,
+                  isActive: true,
+                  clicks: 0,
+                });
+              } else if (subTab === 'promos') {
+                setPromoIsNew(true);
+                setPromoForm({
+                  id: '',
+                  title: '',
+                  description: '',
+                  videoUrl: 'https://',
+                  embedUrl: '',
+                  thumbnailUrl: '',
+                  placement: 'both',
+                  isActive: true,
+                  clicks: 0,
+                });
+              } else {
+                setDkIsNew(true);
+                setDkForm({
+                  id: '',
+                  title: '',
+                  artistName: '',
+                  badgeText: 'NEW RELEASE',
+                  ctaText: 'Listen Now / DistroKid Link',
+                  imageUrl: ASSET_IMAGES.distroKidPromoSample,
+                  aspectRatio: '9:16',
+                  customWidth: 0,
+                  customHeight: 0,
+                  primaryUrl: 'https://distrokid.com/hyperfollow/',
+                  spotifyUrl: '',
+                  appleMusicUrl: '',
+                  youtubeUrl: '',
+                  placement: 'all',
+                  inFeedInterval: 4,
+                  cssAnimation: 'none',
+                  startDate: '',
+                  endDate: '',
+                  isActive: true,
+                  clicks: 0,
+                });
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-white text-xs font-semibold whitespace-nowrap min-h-[42px] ${
+              subTab === 'distrokid'
+                ? 'bg-emerald-600 hover:bg-emerald-500'
+                : 'bg-[#0088CC] hover:bg-[#0077B3]'
+            }`}
+          >
+            <Plus className="w-4 h-4" />
+            Add{' '}
+            {subTab === 'ads'
+              ? 'Ad'
+              : subTab === 'sponsors'
+              ? 'Sponsor'
+              : subTab === 'promos'
+              ? 'Promo Video'
+              : 'DistroKid Card'}
+          </button>
+        </div>
       </div>
+
+      {/* Bulk Importer Panel (Ads or Sponsors) */}
+      {bulkImporterKind && (subTab === 'ads' || subTab === 'sponsors') && (
+        <BulkMediaImporter
+          kind={subTab}
+          existingNames={allExistingCampaignNames}
+          onDone={() => setBulkImporterKind(null)}
+          onCancel={() => setBulkImporterKind(null)}
+        />
+      )}
 
       {/* ==================== ADS TAB ==================== */}
       {subTab === 'ads' && (
@@ -557,14 +1175,39 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                 </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  required
-                  value={adForm.title}
-                  onChange={(e) => setAdForm({ ...adForm, title: e.target.value })}
-                  placeholder="Ad Title *"
-                  className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
-                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    required
+                    value={adForm.title}
+                    onChange={(e) => setAdForm({ ...adForm, title: e.target.value })}
+                    placeholder="Ad Title *"
+                    className="flex-1 min-w-0 px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAdForm({
+                        ...adForm,
+                        title: generateUniqueCampaignName({
+                          kind: 'ads',
+                          urls: adForm.targetUrl ? [adForm.targetUrl] : [],
+                          imageHints:
+                            adForm.imageUrl && !adForm.imageUrl.startsWith('data:')
+                              ? [adForm.imageUrl]
+                              : [],
+                          placement: adForm.placement,
+                          existingNames: allExistingCampaignNames,
+                        }),
+                      })
+                    }
+                    title="បង្កើតឈ្មោះ Campaign ថ្មីមិនជាន់គ្នា"
+                    className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap shrink-0"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    បង្កើតថ្មី
+                  </button>
+                </div>
                 <input
                   type="text"
                   required
@@ -675,15 +1318,28 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                 onChange={(val) => setAdForm({ ...adForm, imageUrl: val })}
               />
 
-              <div className="flex items-center justify-between pt-1">
-                <label className="inline-flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={adForm.isActive}
-                    onChange={(e) => setAdForm({ ...adForm, isActive: e.target.checked })}
-                  />
-                  <span>Active</span>
-                </label>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={adForm.isActive}
+                      onChange={(e) => setAdForm({ ...adForm, isActive: e.target.checked })}
+                    />
+                    <span>Active</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 rounded-lg cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(adForm.requiresHumanVerify)}
+                      onChange={(e) =>
+                        setAdForm({ ...adForm, requiresHumanVerify: e.target.checked })
+                      }
+                      className="accent-amber-600"
+                    />
+                    <span>Ads នេះមានផ្ទាំង Verify you are human (តម្រូវចុច Verify + រង់ចាំ {humanVerifyWaitSeconds}s)</span>
+                  </label>
+                </div>
                 <button
                   type="submit"
                   disabled={savingItem}
@@ -705,11 +1361,23 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                     <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                       {ad.title}
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                      {ad.placement} · {ad.sizePreset} · {ad.clicks.toLocaleString()} clicks ·{' '}
+                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums flex flex-wrap items-center gap-1.5">
+                      <span>
+                        {ad.placement} · {ad.sizePreset} · {ad.clicks.toLocaleString()} clicks ·{' '}
+                      </span>
                       <span className={ad.isActive ? 'text-emerald-500' : 'text-slate-400'}>
                         {ad.isActive ? 'Active' : 'Paused'}
                       </span>
+                      {((ad.imagePool?.length || 0) > 0 || (ad.linkPool?.length || 0) > 0) && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-sans text-[10px] font-semibold">
+                          Auto-Rotate: {(ad.imagePool?.length || 0) + (ad.imageUrl ? 1 : 0)} រូប · {(ad.linkPool?.length || 0) + 1} Links
+                        </span>
+                      )}
+                      {ad.requiresHumanVerify && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 font-sans text-[10px] font-semibold">
+                          Human Verify +{humanVerifyWaitSeconds}s
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -762,14 +1430,40 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                 </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  required
-                  value={sponsorForm.name}
-                  onChange={(e) => setSponsorForm({ ...sponsorForm, name: e.target.value })}
-                  placeholder="Sponsor Brand Name *"
-                  className="px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
-                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    required
+                    value={sponsorForm.name}
+                    onChange={(e) => setSponsorForm({ ...sponsorForm, name: e.target.value })}
+                    placeholder="Sponsor Brand Name *"
+                    className="flex-1 min-w-0 px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSponsorForm({
+                        ...sponsorForm,
+                        name: generateUniqueCampaignName({
+                          kind: 'sponsors',
+                          urls: sponsorForm.targetUrl ? [sponsorForm.targetUrl] : [],
+                          imageHints:
+                            sponsorForm.imageUrl && !sponsorForm.imageUrl.startsWith('data:')
+                              ? [sponsorForm.imageUrl]
+                              : [],
+                          placement: sponsorForm.placement,
+                          sponsorTier: sponsorForm.tier,
+                          existingNames: allExistingCampaignNames,
+                        }),
+                      })
+                    }
+                    title="បង្កើតឈ្មោះ Sponsor Campaign ថ្មីមិនជាន់គ្នា"
+                    className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap shrink-0"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    បង្កើតថ្មី
+                  </button>
+                </div>
                 <input
                   type="url"
                   required
@@ -843,11 +1537,18 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                     <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                       {sp.name}
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                      {sp.tier} · {sp.placement} · {sp.clicks.toLocaleString()} clicks ·{' '}
+                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums flex flex-wrap items-center gap-1.5">
+                      <span>
+                        {sp.tier} · {sp.placement} · {sp.clicks.toLocaleString()} clicks ·{' '}
+                      </span>
                       <span className={sp.isActive ? 'text-emerald-500' : 'text-slate-400'}>
                         {sp.isActive ? 'Active' : 'Paused'}
                       </span>
+                      {((sp.imagePool?.length || 0) > 0 || (sp.linkPool?.length || 0) > 0) && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-sans text-[10px] font-semibold">
+                          Auto-Rotate: {(sp.imagePool?.length || 0) + (sp.imageUrl ? 1 : 0)} រូប · {(sp.linkPool?.length || 0) + 1} Links
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">

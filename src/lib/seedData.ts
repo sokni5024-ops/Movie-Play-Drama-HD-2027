@@ -1,9 +1,16 @@
 import type {
   AdItem,
+  AdRotationConfig,
   AnnouncementItem,
+  AnnualCoinGiveawayConfig,
+  AnnualSubscriptionDiscountConfig,
+  AntiFraudConfig,
   ChannelSettings,
   CoinTopUpPackage,
+  ContentProtectionConfig,
   DistroKidPromoCard,
+  HumanVerifyGuideConfig,
+  HumanVerifyGuidePreset,
   Movie,
   PromoVideoItem,
   SponsorItem,
@@ -73,6 +80,358 @@ export const RECOMMENDED_COIN_TOPUP_PACKAGES: CoinTopUpPackage[] = [
   },
 ];
 
+export const DEFAULT_ANTI_FRAUD_CONFIG: AntiFraudConfig = {
+  enabled: true,
+  blockSameFingerprint: true,
+  blockSameIp: true,
+  blockVpnProxy: true,
+  blockVpsDatacenter: true,
+  blockBotHeadless: true,
+  autoWarnOnFraud: true,
+  maxWarningsBeforeBlock: 2,
+  defaultWarningMessage:
+    'ប្រព័ន្ធការពារសុវត្ថិភាពបានរកឃើញការប្រើប្រាស់ឧបករណ៍ដដែល IP ដដែល ឬ VPN/VPS ដើម្បីក្លែងបន្លំទទួលកាក់មាស។ ប្រព័ន្ធមិនផ្តល់កាក់មាសទេ — សូមគោរពគោលការណ៍របស់ Website។',
+};
+
+export const DEFAULT_CONTENT_PROTECTION: ContentProtectionConfig = {
+  enabled: true,
+  blockDownloadTools: true,
+  blockScreenCapture: true,
+  blockAdBypass: true,
+  useProtectedPlayer: true,
+  dynamicWatermarkEnabled: true,
+  notifyAdminOnViolation: true,
+  notifyUserWarning: true,
+  autoLockAfterViolations: 3,
+  warningMessage:
+    'ប្រព័ន្ធការពារសុវត្ថិភាពបានរកឃើញការព្យាយាមទាញយកវីដេអូ ថតអេក្រង់ ឬ Bypass! សកម្មភាពនេះត្រូវបានរារាំង និងរាយការណ៍ទៅ Admin Manager ដោយស្វ័យប្រវត្តិ។',
+};
+
+export const RECOMMENDED_PROTECTION_PRESETS: Array<{
+  id: 'standard' | 'maximum' | 'gentle';
+  label: string;
+  badge: string;
+  description: string;
+  config: ContentProtectionConfig;
+}> = [
+  {
+    id: 'standard',
+    label: 'Standard Shield (ណែនាំ · Recommended)',
+    badge: 'Recommended',
+    description:
+      'ការពារ Tools Download, ការពារថតអេក្រង់ (PrintScreen / Privacy Curtain), ការពារ Bypass, Watermark លេខកាបូប និងជូនដំណឹង Admin ភ្លាមៗ។',
+    config: { ...DEFAULT_CONTENT_PROTECTION },
+  },
+  {
+    id: 'maximum',
+    label: 'Maximum Fortress (ការពារកម្រិតខ្ពស់បំផុត)',
+    badge: 'Strict',
+    description:
+      'បិទសិទ្ធិមើលភ្លាមៗក្រោយល្មើស ២ ដង (Auto-Lock) បើក Watermark ពេញអេក្រង់ និងជូនដំណឹង Admin រាល់ការព្យាយាម។',
+    config: {
+      ...DEFAULT_CONTENT_PROTECTION,
+      autoLockAfterViolations: 2,
+      warningMessage:
+        'ការព្រមានកម្រិតខ្ពស់៖ ហាមប្រើកម្មវិធីទាញយកវីដេអូ ថតអេក្រង់ ឬ Bypass! ប្រព័ន្ធបានកត់ត្រា Device & IP របស់អ្នកផ្ញើទៅ Admin Manager រួចរាល់។',
+    },
+  },
+  {
+    id: 'gentle',
+    label: 'Balanced Viewer Mode (ការពារស្រាល)',
+    badge: 'Light',
+    description:
+      'ការពារ Bypass និង Tools Download ដោយអនុញ្ញាតឱ្យព្រមានដល់ ៥ ដង មុននឹងចាក់សោបណ្តោះអាសន្ន។',
+    config: {
+      ...DEFAULT_CONTENT_PROTECTION,
+      dynamicWatermarkEnabled: false,
+      autoLockAfterViolations: 5,
+    },
+  },
+];
+
+export const DEFAULT_AD_ROTATION_CONFIG: AdRotationConfig = {
+  enabled: true,
+  intervalMinutes: 5,
+  mode: 'random',
+  applyToAds: true,
+  applyToSponsors: true,
+  applyToDistroKid: true,
+  rotateImages: true,
+  rotateLinks: true,
+};
+
+export const RECOMMENDED_AD_ROTATION_PRESETS: Array<{
+  label: string;
+  minutes: number;
+  badge?: string;
+}> = [
+  { label: '1 នាទី', minutes: 1 },
+  { label: '3 នាទី', minutes: 3 },
+  { label: '5 នាទី (ណែនាំ)', minutes: 5, badge: 'Recommended' },
+  { label: '10 នាទី', minutes: 10 },
+  { label: '15 នាទី', minutes: 15 },
+  { label: '30 នាទី', minutes: 30 },
+];
+
+export const DEFAULT_ANNUAL_SUBSCRIPTION_DISCOUNT: AnnualSubscriptionDiscountConfig = {
+  enabled: true,
+  title: 'Event បញ្ចុះតម្លៃ VIP ប្រចាំខែចុងឆ្នាំ (End-of-Year Monthly VIP Sale)',
+  discountMode: 'recommended_auto',
+  customPercent: 35,
+  randomMinPercent: 20,
+  randomMaxPercent: 50,
+  durationHours: 24,
+  eventMonth: 12,
+  eventDay: 31,
+  eventHour: 12,
+  eventMinute: 0,
+  randomSeed: 20261231,
+};
+
+export const RECOMMENDED_ANNUAL_SUB_PRESETS: Array<{
+  id: string;
+  label: string;
+  badge: string;
+  description: string;
+  patch: Partial<AnnualSubscriptionDiscountConfig>;
+}> = [
+  {
+    id: 'year_end_recommended',
+    label: 'ចុងឆ្នាំ ម៉ោង 12 ថ្ងៃត្រង់ · Random 20%–50% (ណែនាំ)',
+    badge: 'Recommended',
+    description: 'ចាប់ផ្តើម 31 ធ្នូ ម៉ោង 12:00 PM (24 ម៉ោង) — ប្រព័ន្ធ Random % បញ្ចុះតម្លៃស្វ័យប្រវត្តិរៀងរាល់ឆ្នាំ។',
+    patch: {
+      enabled: true,
+      discountMode: 'recommended_auto',
+      randomMinPercent: 20,
+      randomMaxPercent: 50,
+      durationHours: 24,
+      eventMonth: 12,
+      eventDay: 31,
+      eventHour: 12,
+      eventMinute: 0,
+    },
+  },
+  {
+    id: 'year_end_mega_50',
+    label: 'ចុងឆ្នាំបញ្ចុះ 50% ពេញ (48 ម៉ោង)',
+    badge: 'Mega Sale',
+    description: 'បញ្ចុះតម្លៃ VIP ប្រចាំខែ 50% ពេញចាប់ពី 31 ធ្នូ ម៉ោង 12:00 ថ្ងៃត្រង់ រហូតដល់ចូលឆ្នាំថ្មី។',
+    patch: {
+      enabled: true,
+      discountMode: 'custom_percent',
+      customPercent: 50,
+      durationHours: 48,
+      eventMonth: 12,
+      eventDay: 31,
+      eventHour: 12,
+      eventMinute: 0,
+    },
+  },
+  {
+    id: 'year_end_mystery',
+    label: 'Mystery Random 15%–60% (36 ម៉ោង)',
+    badge: 'Random',
+    description: 'Random អត្រាបញ្ចុះតម្លៃចៃដន្យពី 15% ដល់ 60% ជារៀងរាល់ឆ្នាំថ្មី។',
+    patch: {
+      enabled: true,
+      discountMode: 'random_range',
+      randomMinPercent: 15,
+      randomMaxPercent: 60,
+      durationHours: 36,
+      eventMonth: 12,
+      eventDay: 31,
+      eventHour: 12,
+      eventMinute: 0,
+    },
+  },
+];
+
+export const DEFAULT_ANNUAL_COIN_GIVEAWAY: AnnualCoinGiveawayConfig = {
+  enabled: true,
+  title: 'កម្មវិធីចែកកាក់មាសប្រចាំឆ្នាំចុងឆ្នាំ (Annual Year-End Gold Coin Giveaway)',
+  totalPoolCoins: 1000,
+  winnerCount: 20,
+  minCoinsPerWinner: 10,
+  eventMonth: 12,
+  eventDay: 31,
+  eventHour: 12,
+  eventMinute: 0,
+  autoRunOnOpen: true,
+  messageTemplate:
+    'អបអរសាទរឆ្នាំថ្មី! អ្នកជាអ្នកឈ្នះរង្វាន់ចែកកាក់មាសប្រចាំឆ្នាំដោយចៃដន្យ — ចុចទទួលយកកាក់មាសឥឡូវនេះ!',
+};
+
+export const RECOMMENDED_ANNUAL_GIVEAWAY_PRESETS: Array<{
+  id: string;
+  label: string;
+  badge: string;
+  pool: number;
+  winners: number;
+  minCoins: number;
+}> = [
+  { id: 'starter', label: '500 កាក់ · 10 នាក់', badge: 'Starter', pool: 500, winners: 10, minCoins: 10 },
+  { id: 'standard', label: '1,000 កាក់ · 20 នាក់ (ណែនាំ)', badge: 'Recommended', pool: 1000, winners: 20, minCoins: 10 },
+  { id: 'mega', label: '5,000 កាក់ · 50 នាក់', badge: 'Mega', pool: 5000, winners: 50, minCoins: 20 },
+  { id: 'grand', label: '10,000 កាក់ · 100 នាក់', badge: 'Grand', pool: 10000, winners: 100, minCoins: 25 },
+];
+
+export const DEFAULT_HUMAN_VERIFY_GUIDE: HumanVerifyGuideConfig = {
+  enabled: true,
+  preset: 'character_guide',
+  customSymbol: '👉',
+  customImageUrl: '',
+  khmerHeadline: 'សូមចុចប្រអប់ Verify ត្រង់នេះ!',
+  khmerCondition: '១. ចុចប្រអប់ Verify → ២. រង់ចាំគ្រប់ {seconds} វិនាទី → ៣. ចុច Back ទៅមើលរឿង',
+  englishHeadline: 'Tap the Verify box right here!',
+  englishCondition: '1. Click Verify → 2. Wait {seconds} seconds → 3. Tap Back to continue',
+};
+
+export const HUMAN_VERIFY_GUIDE_PRESETS: Array<{
+  id: HumanVerifyGuidePreset;
+  category: 'character' | 'symbol' | 'custom';
+  labelKh: string;
+  labelEn: string;
+  previewBadge: string;
+}> = [
+  {
+    id: 'character_guide',
+    category: 'character',
+    labelKh: 'តួអង្គអ្នកណែនាំ',
+    labelEn: 'Cinema Guide',
+    previewBadge: 'Recommended',
+  },
+  {
+    id: 'character_robot',
+    category: 'character',
+    labelKh: 'តួអង្គមនុស្សយន្តសុវត្ថិភាព',
+    labelEn: 'Security Bot',
+    previewBadge: 'Character',
+  },
+  {
+    id: 'character_detective',
+    category: 'character',
+    labelKh: 'តួអង្គអ្នកត្រួតពិនិត្យ',
+    labelEn: 'Inspector',
+    previewBadge: 'Character',
+  },
+  {
+    id: 'symbol_pointer',
+    category: 'symbol',
+    labelKh: 'និមិត្តសញ្ញាដៃចង្អុល',
+    labelEn: 'Pointing Hand',
+    previewBadge: 'Symbol',
+  },
+  {
+    id: 'symbol_shield',
+    category: 'symbol',
+    labelKh: 'និមិត្តសញ្ញាខែលសុវត្ថិភាព',
+    labelEn: 'Shield Arrow',
+    previewBadge: 'Symbol',
+  },
+  {
+    id: 'symbol_target',
+    category: 'symbol',
+    labelKh: 'និមិត្តសញ្ញាព្រួញគោលដៅ',
+    labelEn: 'Target Pointer',
+    previewBadge: 'Symbol',
+  },
+  {
+    id: 'custom_symbol',
+    category: 'custom',
+    labelKh: 'កំណត់ Emoji / និមិត្តសញ្ញាសេរី',
+    labelEn: 'Custom Symbol',
+    previewBadge: 'Free',
+  },
+  {
+    id: 'custom_image',
+    category: 'custom',
+    labelKh: 'រូបតួអង្គផ្ទាល់ខ្លួន (URL / Upload)',
+    labelEn: 'Custom Character',
+    previewBadge: 'Free',
+  },
+];
+
+export interface AntiFraudPreset {
+  id: 'balanced' | 'strict' | 'wifi_friendly';
+  label: string;
+  badge: string;
+  description: string;
+  config: AntiFraudConfig;
+}
+
+export const RECOMMENDED_ANTI_FRAUD_PRESETS: AntiFraudPreset[] = [
+  {
+    id: 'balanced',
+    label: 'Standard Balanced (ណែនាំ · Recommended)',
+    badge: 'Recommended',
+    description:
+      'ចាប់ Device ទូរស័ព្ទ/Computer/Laptop, Browser Fingerprint, IP ដដែល, VPN, VPS និង Bot/Headless ទាំងអស់ ជាមួយការព្រមានស្វ័យប្រវត្តិ។',
+    config: { ...DEFAULT_ANTI_FRAUD_CONFIG },
+  },
+  {
+    id: 'strict',
+    label: 'Strict Fortress (ការពារកម្រិតខ្ពស់បំផុត)',
+    badge: 'Strict',
+    description:
+      'ទប់ស្កាត់តឹងរ៉ឹងបំផុត ព្រមានតែ ១ ដងបិទសិទ្ធិ Invite ភ្លាមៗ សម្រាប់ការពារ Farm កាក់មាសទ្រង់ទ្រាយធំ។',
+    config: {
+      ...DEFAULT_ANTI_FRAUD_CONFIG,
+      maxWarningsBeforeBlock: 1,
+      defaultWarningMessage:
+        'ការព្រមានកម្រិតខ្ពស់៖ ប្រព័ន្ធបានរកឃើញការក្លែងបន្លំ Invite Friends (Device/Browser/IP/VPN/VPS)។ កាក់មាសត្រូវបានបដិសេធ ហើយគណនីរបស់អ្នកត្រូវបានរាយការណ៍ទៅ Admin Manager។',
+    },
+  },
+  {
+    id: 'wifi_friendly',
+    label: 'Wi-Fi Friendly (អនុញ្ញាត Wi-Fi ផ្ទះដូចគ្នា)',
+    badge: 'Light',
+    description:
+      'ចាប់ Device/Browser Fingerprint, VPN, VPS និង Bot តែអនុញ្ញាតឧបករណ៍ផ្សេងគ្នាដែលប្រើ Wi-Fi IP ដូចគ្នាក្នុងផ្ទះតែមួយ។',
+    config: {
+      ...DEFAULT_ANTI_FRAUD_CONFIG,
+      blockSameIp: false,
+      maxWarningsBeforeBlock: 3,
+    },
+  },
+];
+
+export const RECOMMENDED_WARNING_TEMPLATES: Array<{
+  id: string;
+  label: string;
+  severity: 'info' | 'warning' | 'danger';
+  message: string;
+}> = [
+  {
+    id: 'warn_first_policy',
+    label: 'ការព្រមានលើកទី១ (ណែនាំ · Recommended)',
+    severity: 'warning',
+    message:
+      'សូមគោរពគោលការណ៍ Website! ប្រព័ន្ធបានរកឃើញការព្យាយាម Invite ខ្លួនឯង ឬប្រើ Browser/Device ដដែល។ ប្រព័ន្ធមិនផ្តល់កាក់មាសទេ ហើយប្រសិនបើបន្តធ្វើទៀត កាបូបរបស់អ្នកនឹងត្រូវបិទសិទ្ធិ។',
+  },
+  {
+    id: 'warn_vpn_vps',
+    label: 'ព្រមានការប្រើ VPN / Proxy / VPS',
+    severity: 'warning',
+    message:
+      'ប្រព័ន្ធបានរកឃើញការប្រើប្រាស់ VPN, Proxy ឬ VPS/Cloud Server ដើម្បីក្លែងបន្លំយកកាក់មាស។ សូមបិទ VPN/Proxy ហើយប្រើអ៊ីនធឺណិតពិតប្រាកដដើម្បីទទួលបានកាក់មាសត្រឹមត្រូវ។',
+  },
+  {
+    id: 'warn_final_block',
+    label: 'ព្រមានចុងក្រោយ — បិទសិទ្ធិ Invite & កាត់កាក់',
+    severity: 'danger',
+    message:
+      'គណនីកាបូបរបស់អ្នកត្រូវបានដាក់កម្រិតដោយ Admin Manager ដោយសារល្មើសគោលការណ៍ក្លែងបន្លំប្រព័ន្ធ Invite Friends។ សូមទាក់ទង Admin ប្រសិនបើអ្នកគិតថាមានការយល់ច្រឡំ។',
+  },
+  {
+    id: 'warn_frozen_wallet',
+    label: 'បង្កកកាបូបកាក់មាសជាបណ្តោះអាសន្ន',
+    severity: 'danger',
+    message:
+      'កាបូបកាក់មាសរបស់អ្នកត្រូវបានបង្កកជាបណ្តោះអាសន្នដោយ Admin ដោយសារសកម្មភាពក្លែងបន្លំធ្ងន់ធ្ងរ (Farm កាក់មាស / Bot / VPS)។',
+  },
+];
+
 export const DEFAULT_CHANNEL_SETTINGS: ChannelSettings = {
   channelName: 'Movie Play Drama HD',
   channelHandle: '@movieplaydramahd',
@@ -89,6 +448,10 @@ export const DEFAULT_CHANNEL_SETTINGS: ChannelSettings = {
   preLinkStep2Seconds: 10,
   preLinkRequireScroll: true,
   preLinkStep2FallbackUrl: '',
+  preLinkHumanVerifyMode: 'auto_detect',
+  preLinkHumanVerifyWaitSeconds: 10,
+  humanVerifyGuide: DEFAULT_HUMAN_VERIFY_GUIDE,
+  publicChannelUrl: '',
   dailyVipPrice: 1,
   dailyVipCurrency: 'USD',
   dailyVipDurationHours: 24,
@@ -118,6 +481,14 @@ export const DEFAULT_CHANNEL_SETTINGS: ChannelSettings = {
   adRewardDailyLimit: 10,
   adRewardCooldownSeconds: 15,
   adRewardMinViewSeconds: 5,
+  antiFraudConfig: DEFAULT_ANTI_FRAUD_CONFIG,
+  contentProtection: DEFAULT_CONTENT_PROTECTION,
+  adRotationConfig: DEFAULT_AD_ROTATION_CONFIG,
+  communityEnabled: true,
+  communityDailyLimit: 2,
+  communityReviewMinutes: 60,
+  annualSubscriptionDiscount: DEFAULT_ANNUAL_SUBSCRIPTION_DISCOUNT,
+  annualCoinGiveaway: DEFAULT_ANNUAL_COIN_GIVEAWAY,
 };
 
 export const STARTER_MOVIES: Array<Omit<Movie, 'createdAt' | 'updatedAt'>> = [

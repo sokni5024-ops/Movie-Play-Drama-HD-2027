@@ -9,6 +9,8 @@ const WALLET_CODE_KEY = 'cinestream_wallet_code_v1';
 const REFERRAL_CLAIMED_KEY = 'cinestream_referral_claimed_v1';
 const PENDING_TOPUP_REQUEST_KEY = 'cinestream_pending_topup_request_v1';
 const LAST_AD_REWARD_MS_KEY = 'cinestream_last_ad_reward_ms_v1';
+const BROWSER_NOTIF_ENABLED_KEY = 'cinestream_browser_notif_enabled_v1';
+const INVITE_ORIGIN_REF_KEY = 'cinestream_invite_origin_ref_v1';
 
 function randomAlphanumeric(length: number, alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'): string {
   const bytes = new Uint8Array(length);
@@ -189,6 +191,86 @@ export function setLastSeenAnnouncementMs(ms: number): void {
   } catch {
     // ignore
   }
+}
+
+export function getBrowserNotifEnabled(): boolean {
+  try {
+    return localStorage.getItem(BROWSER_NOTIF_ENABLED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setBrowserNotifEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(BROWSER_NOTIF_ENABLED_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
+
+export function recordInviteOriginRef(refCode: string): void {
+  try {
+    const cleaned = refCode.trim().toUpperCase();
+    if (cleaned && /^[A-Z0-9-]{4,40}$/.test(cleaned)) {
+      localStorage.setItem(INVITE_ORIGIN_REF_KEY, cleaned);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getInviteOriginRef(): string | null {
+  try {
+    return localStorage.getItem(INVITE_ORIGIN_REF_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function extractReferralCodeFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const searchParams = new URLSearchParams(window.location.search);
+    const direct =
+      searchParams.get('ref') ||
+      searchParams.get('invite') ||
+      searchParams.get('r') ||
+      '';
+    if (direct.trim()) return direct.trim().toUpperCase();
+
+    // Also support hash-based old links like #/?ref=GLD-XXXX or #ref=GLD-XXXX
+    const hash = window.location.hash || '';
+    const qIdx = hash.indexOf('?');
+    if (qIdx >= 0) {
+      const hashParams = new URLSearchParams(hash.slice(qIdx + 1));
+      const fromHash = hashParams.get('ref') || hashParams.get('invite') || '';
+      if (fromHash.trim()) return fromHash.trim().toUpperCase();
+    } else if (hash.toLowerCase().startsWith('#ref=')) {
+      const fromDirectHash = hash.slice(5).trim();
+      if (fromDirectHash) return fromDirectHash.toUpperCase();
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return null;
+}
+
+export function buildChannelInviteLink(walletCode: string, publicChannelUrl?: string): string {
+  const fallbackOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const rawBase = (publicChannelUrl || '').trim();
+  let base = fallbackOrigin;
+  if (rawBase) {
+    try {
+      const parsed = new URL(rawBase.startsWith('http') ? rawBase : `https://${rawBase}`);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        base = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+      }
+    } catch {
+      base = fallbackOrigin;
+    }
+  }
+  return `${base}/?ref=${encodeURIComponent(walletCode)}`;
 }
 
 export function getInitialTheme(): 'dark' | 'light' {

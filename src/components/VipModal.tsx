@@ -8,8 +8,14 @@ import {
   KeyRound,
   QrCode,
   ShieldAlert,
+  Sparkles,
   X,
 } from 'lucide-react';
+import {
+  evaluateAnnualSubscriptionDiscount,
+  formatAnnualCountdownKhmer,
+  formatAnnualScheduleDate,
+} from '../lib/annualEventsEngine';
 import { formatRemainingCountdown, savePendingVipRequestId, saveStoredVipSession } from '../lib/deviceVip';
 import { lookupVipPassByCode, submitVipPaymentRequest } from '../lib/firestoreService';
 import { sanitizeImageSrc } from '../lib/imageUtils';
@@ -67,8 +73,18 @@ export const VipModal: React.FC<VipModalProps> = ({
   const isActiveVip = Boolean(vipSession && vipSession.expiresAtMs > nowMs);
   const paymentQrSrc = sanitizeImageSrc(settings.paymentQrUrl);
 
+  const annualDiscount = evaluateAnnualSubscriptionDiscount(
+    settings.annualSubscriptionDiscount,
+    settings.monthlyVipPrice,
+    nowMs
+  );
+  const isAnnualSaleActive = annualDiscount.status === 'active' && annualDiscount.discountPercent > 0;
+  const effectiveMonthlyPrice = isAnnualSaleActive
+    ? annualDiscount.finalPrice
+    : settings.monthlyVipPrice;
+
   const planAmount =
-    selectedPlan === 'daily' ? settings.dailyVipPrice : settings.monthlyVipPrice;
+    selectedPlan === 'daily' ? settings.dailyVipPrice : effectiveMonthlyPrice;
   const planCurrency =
     selectedPlan === 'daily'
       ? settings.dailyVipCurrency || 'USD'
@@ -99,13 +115,17 @@ export const VipModal: React.FC<VipModalProps> = ({
     setSubmitError(null);
     setSubmitting(true);
     try {
+      const taggedNote =
+        selectedPlan === 'monthly' && isAnnualSaleActive
+          ? `${note.trim() ? `${note.trim()} · ` : ''}[Annual -${annualDiscount.discountPercent}% Sale]`
+          : note;
       const reqId = await submitVipPaymentRequest({
         deviceId,
         planType: selectedPlan,
         amount: planAmount,
         currency: planCurrency,
         receiptImage,
-        note,
+        note: taggedNote,
       });
       savePendingVipRequestId(reqId);
       onPendingRequestIdChange(reqId);
@@ -278,6 +298,42 @@ export const VipModal: React.FC<VipModalProps> = ({
           {/* Purchase / QR Payment Section */}
           {!isActiveVip && (!pendingRequest || pendingRequest.status !== 'pending') && (
             <form onSubmit={handleSubmitReceipt} className="space-y-4">
+              {/* Annual End-of-Year Monthly VIP Sale Banner */}
+              {isAnnualSaleActive ? (
+                <div className="rounded-2xl border border-amber-500/45 bg-gradient-to-r from-amber-500/20 via-amber-500/10 to-rose-500/15 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-800 dark:text-amber-300">
+                      <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+                      {annualDiscount.config.title}
+                    </span>
+                    <span className="rounded-md bg-rose-600 px-2 py-0.5 font-mono text-[11px] font-black text-white shrink-0">
+                      -{annualDiscount.discountPercent}% OFF
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-700 dark:text-slate-300">
+                    បញ្ចុះតម្លៃពិសេសប្រចាំឆ្នាំសម្រាប់ VIP ប្រចាំខែ! នៅសល់ពេល:{' '}
+                    <strong className="font-mono text-amber-700 dark:text-amber-300">
+                      {formatAnnualCountdownKhmer(annualDiscount.endMs, nowMs)}
+                    </strong>
+                  </p>
+                </div>
+              ) : annualDiscount.status === 'upcoming' ? (
+                <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 px-3.5 py-2.5 text-[11px] text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    បញ្ចុះតម្លៃ VIP ប្រចាំខែចុងឆ្នាំ ({formatAnnualScheduleDate(
+                      annualDiscount.config.eventMonth,
+                      annualDiscount.config.eventDay,
+                      annualDiscount.config.eventHour,
+                      annualDiscount.config.eventMinute
+                    )})
+                  </span>
+                  <span className="font-mono font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                    -{annualDiscount.discountPercent}%
+                  </span>
+                </div>
+              ) : null}
+
               {/* Plan Selection */}
               <div className="grid grid-cols-2 gap-3">
                 <button
@@ -304,20 +360,32 @@ export const VipModal: React.FC<VipModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedPlan('monthly')}
-                  className={`p-3.5 rounded-2xl border text-left transition-colors ${
+                  className={`relative p-3.5 rounded-2xl border text-left transition-colors ${
                     selectedPlan === 'monthly'
                       ? 'border-amber-500 bg-amber-500/10 dark:bg-amber-500/15'
                       : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621]'
                   }`}
                 >
+                  {isAnnualSaleActive && (
+                    <span className="absolute right-2.5 top-2.5 rounded bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] font-black text-white">
+                      -{annualDiscount.discountPercent}%
+                    </span>
+                  )}
                   <div className="text-xs text-amber-700 dark:text-amber-400 font-medium">
                     ប្រចាំខែ · Best Value
                   </div>
                   <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                     Monthly VIP
                   </div>
-                  <div className="text-xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-2">
-                    {settings.monthlyVipPrice} {settings.monthlyVipCurrency || 'USD'}
+                  <div className="mt-2 flex items-baseline gap-2 flex-wrap">
+                    <span className="text-xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                      {effectiveMonthlyPrice} {settings.monthlyVipCurrency || 'USD'}
+                    </span>
+                    {isAnnualSaleActive && (
+                      <span className="text-xs font-mono line-through text-slate-400">
+                        {settings.monthlyVipPrice} {settings.monthlyVipCurrency || 'USD'}
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {settings.monthlyVipDurationDays || 30} days full access

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Bell,
@@ -14,30 +14,58 @@ import {
   Crown,
   Film,
   Flame,
+  Gift,
+  Hash,
   HelpCircle,
   History,
   KeyRound,
   Lock,
   Moon,
+  PartyPopper,
   Pin,
   Search,
   Share2,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Sun,
   Timer,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
+import {
+  getRotationEpoch,
+  resolveRotatedAd,
+  resolveRotatedSponsor,
+  rotateCollectionOrder,
+} from '../lib/adRotationEngine';
+import { isCommunityPostPubliclyVisible } from '../lib/adultContentFilter';
+import {
+  evaluateAnnualGiveawaySchedule,
+  evaluateAnnualSubscriptionDiscount,
+  formatAnnualCountdownKhmer,
+  formatAnnualScheduleDate,
+} from '../lib/annualEventsEngine';
+import { collectClientFraudProfile } from '../lib/antiFraudEngine';
 import {
   computeDiscountedCoinPrice,
   evaluateCoinDiscountEvent,
   formatEventCountdown,
   formatEventDateTime,
 } from '../lib/coinDiscountEngine';
+import {
+  installGlobalProtectionGuards,
+  issueWatchPassToken,
+  type ProtectionViolationEvent,
+  type WatchPassToken,
+} from '../lib/contentProtection';
 import { auth } from '../lib/firebase';
 import {
+  buildChannelInviteLink,
+  extractReferralCodeFromLocation,
   formatRemainingCountdown,
+  getBrowserNotifEnabled,
   getLastAdRewardMs,
   getLastSeenAnnouncementMs,
   getOrCreateDeviceId,
@@ -47,25 +75,34 @@ import {
   getStoredVipSession,
   hasLocalReferralBeenProcessed,
   markLocalReferralProcessed,
+  recordInviteOriginRef,
   savePendingTopUpRequestId,
   savePendingVipRequestId,
   saveStoredVipSession,
+  setBrowserNotifEnabled,
   setLastAdRewardMs,
   setLastSeenAnnouncementMs,
 } from '../lib/deviceVip';
 import {
   claimAdRewardCoins,
   ensureUserWalletAndClaimReferral,
+  fetchFreshMoviesAndAnnouncements,
+  fetchPendingCoinTransfers,
   incrementAdClicks,
+  incrementCommunityPostUserAdClicks,
+  incrementCommunityPostViews,
   incrementDistroKidCardClicks,
   incrementMovieViews,
   incrementPromoClicks,
   incrementSponsorClicks,
   lookupVipPassByCode,
   readCachedWallet,
+  reportSecurityViolation,
   subscribeAds,
   subscribeAnnouncements,
+  subscribeAnnualGiveawayRounds,
   subscribeChannelSettings,
+  subscribeCommunityPosts,
   subscribeDistroKidCards,
   subscribeMovies,
   subscribeOwnCoinTopUpRequest,
@@ -78,19 +115,29 @@ import {
 } from '../lib/firestoreService';
 import { sanitizeExternalUrl, sanitizeImageSrc } from '../lib/imageUtils';
 import { getTodayDateKey, isEffectiveSafeMode } from '../lib/quotaGuard';
-import { DEFAULT_CHANNEL_SETTINGS, STARTER_DISTROKID_CARDS } from '../lib/seedData';
+import {
+  DEFAULT_CHANNEL_SETTINGS,
+  DEFAULT_CONTENT_PROTECTION,
+  STARTER_DISTROKID_CARDS,
+} from '../lib/seedData';
 import {
   AdBannerCard,
   isItemScheduledNow,
   PromoVideoCard,
   SponsorBannerCard,
 } from '../components/AdCreativeSlot';
+import { CoinGiftClaimModal } from '../components/CoinGiftClaimModal';
 import { CoinUnlockModal } from '../components/CoinUnlockModal';
 import { CoinWalletModal, type WalletModalTab } from '../components/CoinWalletModal';
+import { CommunityMoviesSection } from '../components/CommunityMoviesSection';
 import { DistroKidPromoCardView, DistroKidPromoShelf } from '../components/DistroKidPromoCards';
 import { MoviePostCard } from '../components/MoviePostCard';
-import { NotificationDrawer } from '../components/NotificationDrawer';
+import {
+  buildUnifiedChannelUpdates,
+  NotificationDrawer,
+} from '../components/NotificationDrawer';
 import { PreLinkAdModal } from '../components/PreLinkAdModal';
+import { ProtectedVideoPlayerModal } from '../components/ProtectedVideoPlayerModal';
 import { SmartImage } from '../components/SmartImage';
 import { SocialInviteShareBar } from '../components/SocialInviteShareBar';
 import { UsageNotesModal } from '../components/UsageNotesModal';
@@ -98,8 +145,11 @@ import { VipModal } from '../components/VipModal';
 import type {
   AdItem,
   AnnouncementItem,
+  AnnualGiveawayRound,
   ChannelSettings,
   CoinTopUpRequestItem,
+  CoinTransferItem,
+  CommunityPost,
   DistroKidPromoCard,
   LocalVipSession,
   Movie,
@@ -124,6 +174,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const [walletModalTab, setWalletModalTab] = useState<WalletModalTab>('invite');
   const [coinUnlockTarget, setCoinUnlockTarget] = useState<WatchTarget | null>(null);
   const [referralToast, setReferralToast] = useState<string | null>(null);
+  const [fraudAlertBanner, setFraudAlertBanner] = useState<{
+    warning: string;
+    reasons: string[];
+  } | null>(null);
   const [quickShareOpen, setQuickShareOpen] = useState(false);
   const [copiedQuickLink, setCopiedQuickLink] = useState(false);
   const walletInitDoneRef = useRef(false);
@@ -139,11 +193,23 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const [promoVideos, setPromoVideos] = useState<PromoVideoItem[]>([]);
   const [distroKidCards, setDistroKidCards] = useState<DistroKidPromoCard[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
+  const [communityPosts, setCommunityPosts] = useState<CommunityPost[]>([]);
+  const [giveawayRounds, setGiveawayRounds] = useState<AnnualGiveawayRound[]>([]);
+  const [pendingGifts, setPendingGifts] = useState<CoinTransferItem[]>([]);
+  const [giftModalOpen, setGiftModalOpen] = useState(false);
+  const dismissedGiftBatchKeyRef = useRef<string | null>(null);
+  const [copiedShortCode, setCopiedShortCode] = useState(false);
+  const [communityToast, setCommunityToast] = useState<{
+    msg: string;
+    tone: 'success' | 'info' | 'error';
+  } | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
-  const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'series' | 'vip' | 'coins' | 'event_sale'>('all');
+  const [typeFilter, setTypeFilter] = useState<
+    'all' | 'movie' | 'series' | 'community' | 'vip' | 'coins' | 'event_sale'
+  >('all');
 
   const [vipSession, setVipSession] = useState<LocalVipSession | null>(() => getStoredVipSession());
   const [pendingRequestId, setPendingRequestId] = useState<string | null>(() => getPendingVipRequestId());
@@ -169,13 +235,51 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [notesQuickOpen, setNotesQuickOpen] = useState(false);
   const [preLinkTarget, setPreLinkTarget] = useState<WatchTarget | null>(null);
+  const [protectedPlayerState, setProtectedPlayerState] = useState<{
+    target: WatchTarget;
+    token: WatchPassToken;
+  } | null>(null);
+  const [violationCount, setViolationCount] = useState(0);
+  const [securityNotice, setSecurityNotice] = useState<{
+    eventType: ProtectionViolationEvent['eventType'];
+    reason: string;
+    warning: string;
+  } | null>(null);
+  const [rotationEpoch, setRotationEpoch] = useState(
+    () => getRotationEpoch(DEFAULT_CHANNEL_SETTINGS.adRotationConfig).epoch
+  );
+  const fraudProfileRef = useRef<Awaited<ReturnType<typeof collectClientFraudProfile>> | null>(null);
+  const lastSecurityReportRef = useRef<Record<string, number>>({});
   const [lastSeenAnnMs, setLastSeenAnnMs] = useState(() => getLastSeenAnnouncementMs());
+  const [dismissedUpdateBannerId, setDismissedUpdateBannerId] = useState<string | null>(null);
+  const [refreshingUpdates, setRefreshingUpdates] = useState(false);
+  const [browserNotifEnabled, setBrowserNotifEnabledState] = useState(() => getBrowserNotifEnabled());
+  const [browserNotifPermission, setBrowserNotifPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? window.Notification.permission
+      : 'unsupported'
+  );
+  const lastRefreshSyncMsRef = useRef(0);
+  const lastPushedBrowserNotifIdRef = useRef<string | null>(null);
   const [dismissedStickyAd, setDismissedStickyAd] = useState(false);
   const [popupAdOpen, setPopupAdOpen] = useState(false);
   const [popupAdDismissed, setPopupAdDismissed] = useState(false);
 
   const [quickRestoreCode, setQuickRestoreCode] = useState('');
   const [quickRestoreMsg, setQuickRestoreMsg] = useState<string | null>(null);
+
+  const effectiveProtection = useMemo(
+    () => ({
+      ...DEFAULT_CONTENT_PROTECTION,
+      ...(settings.contentProtection || {}),
+    }),
+    [settings.contentProtection]
+  );
+  const isProtectionLocked =
+    effectiveProtection.enabled &&
+    violationCount >= Math.max(1, Number(effectiveProtection.autoLockAfterViolations) || 3);
 
   const effectiveSafeMode = isEffectiveSafeMode(settings);
   const cacheTtl = settings.cacheTtlMinutes || 20;
@@ -188,6 +292,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const adRewardDailyLimit = Math.max(1, Math.floor(Number(settings.adRewardDailyLimit ?? 10) || 10));
   const adRewardMinViewSec = Math.max(0, Math.floor(Number(settings.adRewardMinViewSeconds ?? 5) || 0));
   const adRewardCooldownSec = Math.max(0, Math.floor(Number(settings.adRewardCooldownSeconds ?? 15) || 0));
+  const personalInviteLink = buildChannelInviteLink(walletCode, settings.publicChannelUrl);
 
   const unlockedKeys = useMemo(
     () => new Set<string>(wallet?.unlockedItems || []),
@@ -201,14 +306,107 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     });
   }, []);
 
+  // Global 5-minute (or custom Admin interval) Ad & Sponsor Auto-Rotation epoch ticker (zero Firestore reads)
+  useEffect(() => {
+    const updateEpoch = () => {
+      const nextEpoch = getRotationEpoch(settings.adRotationConfig).epoch;
+      setRotationEpoch((prev) => (prev === nextEpoch ? prev : nextEpoch));
+    };
+    updateEpoch();
+    const timer = window.setInterval(updateEpoch, 15_000);
+    return () => window.clearInterval(timer);
+  }, [settings.adRotationConfig]);
+
+  // Real-time Anti-Piracy, Anti-Download Tools, Anti-Screen Capture & Anti-Bypass handler
+  const handleProtectionViolation = useCallback(
+    (ev: ProtectionViolationEvent) => {
+      if (!effectiveProtection.enabled) return;
+      setViolationCount((prev) => prev + 1);
+      if (effectiveProtection.notifyUserWarning) {
+        setSecurityNotice({
+          eventType: ev.eventType,
+          reason: ev.reason,
+          warning: effectiveProtection.warningMessage,
+        });
+      }
+      if (effectiveProtection.notifyAdminOnViolation) {
+        const now = Date.now();
+        const lastSent = lastSecurityReportRef.current[ev.eventType] || 0;
+        // Rate-limit Firestore security logs per event type (15s) to stay safely inside Spark Free Plan
+        if (now - lastSent >= 15_000) {
+          lastSecurityReportRef.current[ev.eventType] = now;
+          const activeTarget = protectedPlayerState?.target || preLinkTarget;
+          const contextTitle = activeTarget
+            ? activeTarget.episodeTitle
+              ? `${activeTarget.movieTitle} · ${activeTarget.episodeTitle}`
+              : activeTarget.movieTitle
+            : settings.channelName;
+          void reportSecurityViolation({
+            eventType: ev.eventType,
+            walletCode,
+            deviceId,
+            reason: ev.reason,
+            contextTitle,
+            warningMessage: effectiveProtection.warningMessage,
+            fraudProfile: fraudProfileRef.current,
+          });
+        }
+      }
+    },
+    [
+      deviceId,
+      effectiveProtection.enabled,
+      effectiveProtection.notifyAdminOnViolation,
+      effectiveProtection.notifyUserWarning,
+      effectiveProtection.warningMessage,
+      preLinkTarget,
+      protectedPlayerState?.target,
+      settings.channelName,
+      walletCode,
+    ]
+  );
+
+  // Install global browser protection guards (automatically bypassed when signed in as Admin)
+  useEffect(() => {
+    return installGlobalProtectionGuards(effectiveProtection, {
+      skipForAdmin: Boolean(adminUser),
+      onViolation: handleProtectionViolation,
+    });
+  }, [effectiveProtection, adminUser, handleProtectionViolation]);
+
   const resolvedCoinEvent = useMemo(
     () => evaluateCoinDiscountEvent(settings.coinDiscountEvent, movies, nowMs, coinLabel),
     [settings.coinDiscountEvent, movies, nowMs, coinLabel]
   );
 
-  // Live 1s clock for VIP countdown OR active/upcoming Gold Coin Discount Event
+  const resolvedAnnualVipSale = useMemo(
+    () =>
+      evaluateAnnualSubscriptionDiscount(
+        settings.annualSubscriptionDiscount,
+        settings.monthlyVipPrice,
+        nowMs
+      ),
+    [settings.annualSubscriptionDiscount, settings.monthlyVipPrice, nowMs]
+  );
+
+  const resolvedAnnualGiveaway = useMemo(
+    () => evaluateAnnualGiveawaySchedule(settings.annualCoinGiveaway, giveawayRounds, nowMs),
+    [settings.annualCoinGiveaway, giveawayRounds, nowMs]
+  );
+
+  const visibleCommunityCount = useMemo(
+    () => communityPosts.filter((p) => isCommunityPostPubliclyVisible(p, nowMs)).length,
+    [communityPosts, nowMs]
+  );
+
+  // Live 1s clock for VIP countdown OR active/upcoming Gold Coin / Annual Events
   useEffect(() => {
-    const needClock = Boolean(vipSession || settings.coinDiscountEvent?.enabled);
+    const needClock = Boolean(
+      vipSession ||
+        settings.coinDiscountEvent?.enabled ||
+        settings.annualSubscriptionDiscount?.enabled ||
+        settings.annualCoinGiveaway?.enabled
+    );
     if (!needClock) return;
     const id = window.setInterval(() => {
       const t = Date.now();
@@ -219,7 +417,12 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
       }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [vipSession, settings.coinDiscountEvent?.enabled]);
+  }, [
+    vipSession,
+    settings.coinDiscountEvent?.enabled,
+    settings.annualSubscriptionDiscount?.enabled,
+    settings.annualCoinGiveaway?.enabled,
+  ]);
 
   // Verify stored VIP session once on load against Firestore
   useEffect(() => {
@@ -279,16 +482,31 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
       if (cancelled || walletInitDoneRef.current) return;
       walletInitDoneRef.current = true;
 
-      const params = new URLSearchParams(window.location.search);
-      const refParam = params.get('ref')?.trim().toUpperCase() || null;
+      const refParam = extractReferralCodeFromLocation();
+      if (refParam) {
+        recordInviteOriginRef(refParam);
+        // Immediately pull fresh movies & announcements so friends arriving via ANY old/new/chained link
+        // never see stale Safe Mode cache
+        void fetchFreshMoviesAndAnnouncements()
+          .then(({ movies: freshMovies, announcements: freshAnn }) => {
+            if (cancelled) return;
+            if (freshMovies.length > 0) setMovies(freshMovies);
+            if (freshAnn.length > 0) setAnnouncements(freshAnn);
+            lastRefreshSyncMsRef.current = Date.now();
+          })
+          .catch(() => {});
+      }
       const shouldTryRef = Boolean(refParam && !hasLocalReferralBeenProcessed());
 
       try {
+        const fraudProfile = await collectClientFraudProfile().catch(() => null);
+        fraudProfileRef.current = fraudProfile;
         const res = await ensureUserWalletAndClaimReferral({
           walletCode,
           deviceId,
           referrerCode: shouldTryRef ? refParam : null,
           settings,
+          fraudProfile,
         });
 
         if (cancelled) return;
@@ -308,15 +526,24 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
         if (shouldTryRef) {
           markLocalReferralProcessed();
-          // Strip ?ref= from URL cleanly without reload
+          // Strip ?ref= / ?invite= / ?r= from URL cleanly without reload
           const cleanUrl = new URL(window.location.href);
           cleanUrl.searchParams.delete('ref');
+          cleanUrl.searchParams.delete('invite');
+          cleanUrl.searchParams.delete('r');
           window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
-          if (res.referralAwarded) {
+          if (res.fraudBlocked) {
+            setFraudAlertBanner({
+              warning:
+                res.fraudWarning ||
+                'ប្រព័ន្ធការពារសុវត្ថិភាពបានរកឃើញការក្លែងបន្លំ Invite Friends — ប្រព័ន្ធមិនផ្តល់កាក់មាសទេ ហើយបានរាយការណ៍ទៅ Admin Manager។',
+              reasons: res.fraudReasons || [],
+            });
+          } else if (res.referralAwarded) {
             setReferralToast(
               res.welcomeCoins > 0
-                ? `ស្វាគមន៍! អ្នកទទួលបាន +${res.welcomeCoins} ${settings.coinLabel || 'កាក់មាស'} ហើយមិត្តភក្តិរបស់អ្នកក៏ទទួលបានកាក់មាសផងដែរ!`
-                : 'ស្វាគមន៍មកកាន់ឆានែល! មិត្តភក្តិដែលណែនាំអ្នកបានទទួលកាក់មាសរួចរាល់ហើយ។'
+                ? `ស្វាគមន៍! អ្នកទទួលបាន +${res.welcomeCoins} ${settings.coinLabel || 'កាក់មាស'} និងភ្ជាប់ទទួលរឿងថ្មីៗ Update ផ្ទាល់ពី Admin!`
+                : 'ស្វាគមន៍មកកាន់ឆានែល! អ្នកបានភ្ជាប់ទទួលរឿងថ្មីៗ និងការ Update ផ្ទាល់ពី Admin រួចរាល់។'
             );
           }
         }
@@ -351,6 +578,33 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     return unsub;
   }, [walletCode]);
 
+  // Automatically fetch & pop up pending Admin-sent / Annual Giveaway Gold Coin Gifts
+  const pendingGiftIdsKey = (wallet?.pendingGiftIds || []).join(',');
+  useEffect(() => {
+    const ids = wallet?.pendingGiftIds || [];
+    if (ids.length === 0) {
+      setPendingGifts([]);
+      setGiftModalOpen(false);
+      return;
+    }
+    let cancelled = false;
+    void fetchPendingCoinTransfers(ids).then((items) => {
+      if (cancelled) return;
+      setPendingGifts(items);
+      if (items.length > 0) {
+        const batchKey = items.map((g) => g.id).sort().join(',');
+        if (dismissedGiftBatchKeyRef.current !== batchKey) {
+          setGiftModalOpen(true);
+        }
+      } else {
+        setGiftModalOpen(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingGiftIdsKey, wallet?.pendingGiftIds]);
+
   // Subscribe to public catalog collections
   useEffect(() => {
     let mounted = true;
@@ -378,17 +632,48 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     const unsubDistroKid = subscribeDistroKidCards(effectiveSafeMode, cacheTtl, (items) => {
       if (mounted) setDistroKidCards(items);
     });
-    const unsubAnn = subscribeAnnouncements(effectiveSafeMode, cacheTtl, (items) => {
+    const unsubCommunity = subscribeCommunityPosts(effectiveSafeMode, cacheTtl, (items) => {
+      if (mounted) setCommunityPosts(items);
+    });
+    const unsubGiveawayRounds = subscribeAnnualGiveawayRounds(
+      effectiveSafeMode,
+      cacheTtl,
+      (items) => {
+        if (mounted) setGiveawayRounds(items);
+      }
+    );
+    // Keep announcements ALWAYS live (tiny collection) so old/new/chained link users never miss Admin updates
+    const unsubAnn = subscribeAnnouncements(false, cacheTtl, (items) => {
       if (mounted) setAnnouncements(items);
     });
 
+    // When a user returns to the tab (e.g. from an old invite bookmark or Telegram chat), refresh fresh movies & updates
+    const handleVisibilitySync = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastRefreshSyncMsRef.current < 30_000) return;
+      lastRefreshSyncMsRef.current = now;
+      void fetchFreshMoviesAndAnnouncements()
+        .then(({ movies: freshMovies, announcements: freshAnn }) => {
+          if (!mounted) return;
+          if (freshMovies.length > 0) setMovies(freshMovies);
+          if (freshAnn.length > 0) setAnnouncements(freshAnn);
+        })
+        .catch(() => {});
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilitySync);
+
     return () => {
       mounted = false;
+      document.removeEventListener('visibilitychange', handleVisibilitySync);
       unsubMovies();
       unsubAds();
       unsubSponsors();
       unsubPromos();
       unsubDistroKid();
+      unsubCommunity();
+      unsubGiveawayRounds();
       unsubAnn();
     };
   }, [effectiveSafeMode, cacheTtl]);
@@ -449,21 +734,54 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     return () => window.clearInterval(timer);
   }, [pendingFeedAdReward]);
 
+  const rotatedAds = useMemo<AdItem[]>(() => {
+    const ordered = rotateCollectionOrder(
+      ads,
+      settings.adRotationConfig,
+      rotationEpoch,
+      'channel_ads',
+      'ads'
+    );
+    return ordered.map((a, idx) =>
+      resolveRotatedAd(a, settings.adRotationConfig, rotationEpoch, `ch_ad_${idx}`)
+    );
+  }, [ads, settings.adRotationConfig, rotationEpoch]);
+
+  const rotatedSponsors = useMemo<SponsorItem[]>(() => {
+    const ordered = rotateCollectionOrder(
+      sponsors,
+      settings.adRotationConfig,
+      rotationEpoch,
+      'channel_sponsors',
+      'sponsors'
+    );
+    return ordered.map((s, idx) =>
+      resolveRotatedSponsor(s, settings.adRotationConfig, rotationEpoch, `ch_sp_${idx}`)
+    );
+  }, [sponsors, settings.adRotationConfig, rotationEpoch]);
+
   const effectiveDistroKidCards = useMemo<DistroKidPromoCard[]>(() => {
     const raw =
       distroKidCards.length > 0
         ? distroKidCards
         : (STARTER_DISTROKID_CARDS as DistroKidPromoCard[]);
-    return raw.filter((c) => c.isActive && isItemScheduledNow(c.startDate, c.endDate));
-  }, [distroKidCards]);
+    const active = raw.filter((c) => c.isActive && isItemScheduledNow(c.startDate, c.endDate));
+    return rotateCollectionOrder(
+      active,
+      settings.adRotationConfig,
+      rotationEpoch,
+      'channel_dk',
+      'distrokid'
+    );
+  }, [distroKidCards, settings.adRotationConfig, rotationEpoch]);
 
   // Dwell-gated Popup Ad OR Popup DistroKid Promo Card (Free users only)
   const popupAd = useMemo(
     () =>
-      ads.find(
+      rotatedAds.find(
         (a) => a.isActive && a.placement === 'popup' && isItemScheduledNow(a.startDate, a.endDate)
       ) || null,
-    [ads]
+    [rotatedAds]
   );
 
   const popupDistroKidCard = useMemo(
@@ -531,23 +849,23 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
   const activeTopBanners = useMemo(
     () =>
-      ads.filter(
+      rotatedAds.filter(
         (a) => a.isActive && a.placement === 'top_banner' && isItemScheduledNow(a.startDate, a.endDate)
       ),
-    [ads]
+    [rotatedAds]
   );
 
   const activeInFeedAds = useMemo(
     () =>
-      ads.filter(
+      rotatedAds.filter(
         (a) => a.isActive && a.placement === 'in_feed' && isItemScheduledNow(a.startDate, a.endDate)
       ),
-    [ads]
+    [rotatedAds]
   );
 
   const activeInFeedSponsors = useMemo(
-    () => sponsors.filter((s) => s.isActive && s.placement === 'in_feed'),
-    [sponsors]
+    () => rotatedSponsors.filter((s) => s.isActive && s.placement === 'in_feed'),
+    [rotatedSponsors]
   );
 
   const activeInFeedPromos = useMemo(
@@ -557,10 +875,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
   const stickyBottomAd = useMemo(
     () =>
-      ads.find(
+      rotatedAds.find(
         (a) => a.isActive && a.placement === 'sticky_bottom' && isItemScheduledNow(a.startDate, a.endDate)
       ) || null,
-    [ads]
+    [rotatedAds]
   );
 
   const topBannerDistroKidCards = useMemo(
@@ -586,10 +904,80 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     [effectiveDistroKidCards]
   );
 
-  const unreadAnnouncementCount = useMemo(
-    () => announcements.filter((a) => timestampToMs(a.createdAt) > lastSeenAnnMs).length,
-    [announcements, lastSeenAnnMs]
+  const unifiedUpdates = useMemo(
+    () => buildUnifiedChannelUpdates(announcements, movies),
+    [announcements, movies]
   );
+
+  const unreadUpdates = useMemo(
+    () => unifiedUpdates.filter((u) => u.timestampMs > lastSeenAnnMs),
+    [unifiedUpdates, lastSeenAnnMs]
+  );
+
+  const unreadAnnouncementCount = unreadUpdates.length;
+  const latestUnreadUpdate = unreadUpdates[0] || null;
+
+  // Fire native browser alert when a brand-new movie or Admin update arrives and user enabled Alerts
+  useEffect(() => {
+    if (
+      !latestUnreadUpdate ||
+      !browserNotifEnabled ||
+      browserNotifPermission !== 'granted' ||
+      typeof window === 'undefined' ||
+      !('Notification' in window)
+    ) {
+      return;
+    }
+    if (lastPushedBrowserNotifIdRef.current === latestUnreadUpdate.id) return;
+    // Only push live notifications for updates newer than the last 24 hours
+    if (Date.now() - latestUnreadUpdate.timestampMs > 24 * 60 * 60 * 1000) return;
+    lastPushedBrowserNotifIdRef.current = latestUnreadUpdate.id;
+    try {
+      new window.Notification(latestUnreadUpdate.title, {
+        body: latestUnreadUpdate.message,
+      });
+    } catch {
+      // Ignore browser notification restrictions inside iframes
+    }
+  }, [latestUnreadUpdate, browserNotifEnabled, browserNotifPermission]);
+
+  const handleToggleBrowserNotif = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setBrowserNotifPermission('unsupported');
+      return;
+    }
+    if (browserNotifEnabled && window.Notification.permission === 'granted') {
+      setBrowserNotifEnabled(false);
+      setBrowserNotifEnabledState(false);
+      return;
+    }
+    try {
+      const perm =
+        window.Notification.permission === 'granted'
+          ? 'granted'
+          : await window.Notification.requestPermission();
+      setBrowserNotifPermission(perm);
+      const active = perm === 'granted';
+      setBrowserNotifEnabled(active);
+      setBrowserNotifEnabledState(active);
+    } catch {
+      setBrowserNotifEnabled(false);
+      setBrowserNotifEnabledState(false);
+    }
+  };
+
+  const handleManualRefreshUpdates = async () => {
+    setRefreshingUpdates(true);
+    try {
+      const { movies: freshMovies, announcements: freshAnn } =
+        await fetchFreshMoviesAndAnnouncements();
+      if (freshMovies.length > 0) setMovies(freshMovies);
+      if (freshAnn.length > 0) setAnnouncements(freshAnn);
+      lastRefreshSyncMsRef.current = Date.now();
+    } finally {
+      setRefreshingUpdates(false);
+    }
+  };
 
   // Trigger a claimable Gold Coin reward toast when viewer clicks an ad on the site
   const triggerFeedAdEngagementReward = (adTitle: string) => {
@@ -672,30 +1060,100 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
   const handleOpenNotifications = () => {
     setNotifOpen(true);
-    const newestMs = announcements.reduce((max, a) => Math.max(max, timestampToMs(a.createdAt)), Date.now());
+    const newestMs = unifiedUpdates.reduce((max, u) => Math.max(max, u.timestampMs), Date.now());
     setLastSeenAnnouncementMs(newestMs);
     setLastSeenAnnMs(newestMs);
+    if (latestUnreadUpdate) {
+      setDismissedUpdateBannerId(latestUnreadUpdate.id);
+    }
   };
 
-  const handleTriggerWatch = (target: WatchTarget) => {
-    void incrementMovieViews(target.movieId, effectiveSafeMode);
+  const openGuardedVideo = useCallback(
+    (target: WatchTarget, token: WatchPassToken, useBackup = false) => {
+      if (isProtectionLocked) {
+        setSecurityNotice({
+          eventType: 'ad_bypass',
+          reason: 'ប្រព័ន្ធបានចាក់សោការមើលវីដេអូបណ្តោះអាសន្នដោយសារការរំលោភគោលការណ៍សុវត្ថិភាពច្រើនដង',
+          warning: effectiveProtection.warningMessage,
+        });
+        return;
+      }
 
-    if (isVip) {
-      const safePrimary = sanitizeExternalUrl(target.primaryUrl);
-      if (safePrimary) {
+      const effectiveTarget: WatchTarget =
+        useBackup && target.backupUrl
+          ? { ...target, primaryUrl: target.backupUrl, backupUrl: target.primaryUrl }
+          : target;
+
+      if (effectiveProtection.enabled && effectiveProtection.useProtectedPlayer) {
+        setProtectedPlayerState({ target: effectiveTarget, token });
+        return;
+      }
+
+      const safeDest = sanitizeExternalUrl(effectiveTarget.primaryUrl);
+      if (safeDest) {
         const link = document.createElement('a');
-        link.href = safePrimary;
+        link.href = safeDest;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         document.body.appendChild(link);
         link.click();
         link.remove();
       }
+    },
+    [effectiveProtection.enabled, effectiveProtection.useProtectedPlayer, effectiveProtection.warningMessage, isProtectionLocked]
+  );
+
+  const handleTriggerWatch = (target: WatchTarget) => {
+    if (isProtectionLocked) {
+      setSecurityNotice({
+        eventType: 'piracy_download_tool',
+        reason: 'ប្រព័ន្ធបានចាក់សោការមើលវីដេអូបណ្តោះអាសន្នដោយសារការរំលោភគោលការណ៍ការពារវីដេអូ',
+        warning: effectiveProtection.warningMessage,
+      });
+      return;
+    }
+
+    void incrementMovieViews(target.movieId, effectiveSafeMode);
+
+    if (isVip) {
+      const token = issueWatchPassToken({
+        movieId: target.movieId,
+        episodeId: target.episodeId,
+        source: 'vip',
+      });
+      openGuardedVideo(target, token, false);
       return;
     }
 
     // Free User -> Open Pre-Link Ad / Sponsor / Promotion Screen first
     setPreLinkTarget(target);
+  };
+
+  // Community Story playback: strictly runs Admin's 1 randomly selected Ad first, then User's 1 Ad second
+  const handleWatchCommunityPost = (post: CommunityPost) => {
+    if (isProtectionLocked) {
+      setSecurityNotice({
+        eventType: 'piracy_download_tool',
+        reason: 'ប្រព័ន្ធបានចាក់សោការមើលវីដេអូបណ្តោះអាសន្នដោយសារការរំលោភគោលការណ៍ការពារវីដេអូ',
+        warning: effectiveProtection.warningMessage,
+      });
+      return;
+    }
+
+    void incrementCommunityPostViews(post.id, effectiveSafeMode);
+
+    const communityTarget: WatchTarget = {
+      movieId: post.id,
+      movieTitle: post.khmerTitle ? `${post.khmerTitle} — ${post.title}` : post.title,
+      primaryUrl: post.videoUrl,
+      provider: post.provider,
+      isVipOnly: false,
+      communityPostId: post.id,
+      userAdUrl: post.userAdUrl,
+      userAdTitle: post.userAdTitle,
+    };
+
+    setPreLinkTarget(communityTarget);
   };
 
   const handleConfirmCoinUnlock = async (target: WatchTarget) => {
@@ -795,12 +1253,17 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => openWalletModal('topup')}
-              title={`Gold Coin Wallet, Top-Up & Earn from Ads (${coinLabel})`}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-mono font-bold whitespace-nowrap shrink-0 transition-colors"
+              onClick={() => (pendingGifts.length > 0 ? setGiftModalOpen(true) : openWalletModal('topup'))}
+              title={`Gold Coin Wallet, 4-Digit Code & Top-Up (${coinLabel})`}
+              className="relative min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-mono font-bold whitespace-nowrap shrink-0 transition-colors"
             >
               <Coins className="w-4 h-4 shrink-0 text-amber-500" />
               <span>{(wallet?.balance || 0).toLocaleString()}</span>
+              {pendingGifts.length > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center animate-pulse">
+                  {pendingGifts.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -970,6 +1433,45 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 {(wallet?.balance || 0).toLocaleString()} {coinLabel}
               </span>
             </div>
+
+            {/* Unique Random 4-Digit User ID Code Badge */}
+            {wallet?.shortCode && (
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                    លេខកូដ ៤ ខ្ទង់ផ្ទាល់ខ្លួន (ទទួលកាក់ពី Admin)
+                  </div>
+                  <div className="font-mono font-bold text-sm tracking-widest text-amber-700 dark:text-amber-300 flex items-center gap-1">
+                    <Hash className="w-3.5 h-3.5" />
+                    {wallet.shortCode}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(wallet.shortCode || '');
+                    setCopiedShortCode(true);
+                    window.setTimeout(() => setCopiedShortCode(false), 1600);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-800 dark:text-amber-200 text-[11px] font-bold shrink-0"
+                >
+                  {copiedShortCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedShortCode ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            )}
+
+            {pendingGifts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setGiftModalOpen(true)}
+                className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors"
+              >
+                <Gift className="w-4 h-4" />
+                <span>បើកទទួលកាដូកាក់មាស ({pendingGifts.length})</span>
+              </button>
+            )}
+
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
               {adRewardEnabled
                 ? `មើល Ads (+${adRewardPerClick} ${coinLabel}/ដង), ណែនាំមិត្ត (+${rewardCoins}) ឬ Top-Up តាម KHQR ដើម្បីដោះសោរឿងពិសេស!`
@@ -1067,6 +1569,84 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
         {/* Main Vertical Telegram Channel Feed */}
         <main className="flex-1 min-w-0 w-full max-w-3xl mx-auto lg:mx-0 space-y-4">
+          {/* Real-Time Content Protection Warning Notification (Anti-Piracy / Anti-Screen Capture / Anti-Bypass) */}
+          {securityNotice && (
+            <div className="rounded-2xl border border-rose-500/50 bg-rose-500/12 p-4 space-y-1.5 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <ShieldAlert className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-xs sm:text-sm font-bold text-rose-800 dark:text-rose-200 flex flex-wrap items-center gap-2">
+                      <span>
+                        {securityNotice.eventType === 'piracy_download_tool'
+                          ? 'ប្រព័ន្ធការពារការទាញយកវីដេអូ (Anti-Download Shield)'
+                          : securityNotice.eventType === 'screen_capture'
+                            ? 'ប្រព័ន្ធការពារការថតអេក្រង់ (Anti-Screen Capture)'
+                            : 'ប្រព័ន្ធការពារការ Bypass (Anti-Bypass Shield)'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-[10px] font-mono">
+                        {violationCount}/{Math.max(1, Number(effectiveProtection.autoLockAfterViolations) || 3)}
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-rose-900 dark:text-rose-100">
+                      {securityNotice.reason}
+                    </p>
+                    <p className="text-[11px] text-rose-800/85 dark:text-rose-200/85 leading-relaxed">
+                      {securityNotice.warning}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSecurityNotice(null)}
+                  aria-label="Dismiss security alert"
+                  className="text-rose-600 dark:text-rose-300 p-1 shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Anti-Fraud Policy Warning Banner (Triggered live OR sent by Admin Manager) */}
+          {(fraudAlertBanner || wallet?.warningMessage || wallet?.isWalletFrozen || wallet?.isReferralBlocked) && (
+            <div className="rounded-2xl border border-rose-500/45 bg-rose-500/10 p-4 space-y-2">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <ShieldAlert className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-xs sm:text-sm font-bold text-rose-800 dark:text-rose-200">
+                      {wallet?.isWalletFrozen
+                        ? 'កាបូបកាក់មាសត្រូវបានបង្កកដោយ Admin Manager (Wallet Frozen)'
+                        : wallet?.isReferralBlocked
+                          ? 'សិទ្ធិទទួលកាក់ពី Invite Friends ត្រូវបានដាក់កម្រិត'
+                          : 'ការព្រមានពីប្រព័ន្ធការពារសុវត្ថិភាព (Anti-Fraud Policy Warning)'}
+                    </div>
+                    <p className="text-xs text-rose-900/90 dark:text-rose-100/90 leading-relaxed">
+                      {wallet?.warningMessage || fraudAlertBanner?.warning}
+                    </p>
+                    {fraudAlertBanner?.reasons && fraudAlertBanner.reasons.length > 0 && (
+                      <ul className="list-disc pl-4 text-[11px] text-rose-800/80 dark:text-rose-200/80 space-y-0.5">
+                        {fraudAlertBanner.reasons.map((r, idx) => (
+                          <li key={idx}>{r}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+                {fraudAlertBanner && !wallet?.warningMessage && !wallet?.isWalletFrozen && !wallet?.isReferralBlocked && (
+                  <button
+                    type="button"
+                    onClick={() => setFraudAlertBanner(null)}
+                    className="text-rose-600 dark:text-rose-300 p-1 shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Referral Reward Toast */}
           {referralToast && (
             <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-center justify-between gap-3">
@@ -1119,6 +1699,28 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 type="button"
                 onClick={() => setTopUpApprovedToast(null)}
                 className="text-emerald-700 dark:text-emerald-300 p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Community Story Action Toast */}
+          {communityToast && (
+            <div
+              className={`rounded-2xl border p-4 flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold ${
+                communityToast.tone === 'success'
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200'
+                  : communityToast.tone === 'error'
+                  ? 'border-rose-500/40 bg-rose-500/15 text-rose-900 dark:text-rose-200'
+                  : 'border-[#2AABEE]/40 bg-[#2AABEE]/15 text-slate-900 dark:text-slate-100'
+              }`}
+            >
+              <span>{communityToast.msg}</span>
+              <button
+                type="button"
+                onClick={() => setCommunityToast(null)}
+                className="p-1 opacity-75 hover:opacity-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1215,6 +1817,71 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 មើលស្ថានភាព
               </span>
             </button>
+          )}
+
+          {/* Live New Movie / Admin Update Banner (Synced for Old, New & Chained Invite Links) */}
+          {latestUnreadUpdate && dismissedUpdateBannerId !== latestUnreadUpdate.id && (
+            <div className="rounded-2xl border border-[#2AABEE]/45 bg-gradient-to-r from-[#0088CC]/12 via-[#2AABEE]/8 to-emerald-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[#0088CC] text-white flex items-center justify-center shrink-0 mt-0.5">
+                  <Bell className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#0088CC] dark:text-[#2AABEE]">
+                    Update ថ្មីពី Admin ({unreadAnnouncementCount} ថ្មី)
+                  </div>
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                    {latestUnreadUpdate.title}
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-1">
+                    {latestUnreadUpdate.message}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {latestUnreadUpdate.movieId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      scrollToMovie(latestUnreadUpdate.movieId!);
+                      const newestMs = unifiedUpdates.reduce(
+                        (max, u) => Math.max(max, u.timestampMs),
+                        Date.now()
+                      );
+                      setLastSeenAnnouncementMs(newestMs);
+                      setLastSeenAnnMs(newestMs);
+                      setDismissedUpdateBannerId(latestUnreadUpdate.id);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-bold whitespace-nowrap transition-colors"
+                  >
+                    មើលរឿងថ្មី
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleOpenNotifications}
+                  className="px-2.5 py-1.5 rounded-xl border border-[#2AABEE]/40 bg-white/80 dark:bg-[#0E1621] text-xs font-semibold text-[#0088CC] dark:text-[#2AABEE] whitespace-nowrap"
+                >
+                  ទាំងអស់
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const newestMs = unifiedUpdates.reduce(
+                      (max, u) => Math.max(max, u.timestampMs),
+                      Date.now()
+                    );
+                    setLastSeenAnnouncementMs(newestMs);
+                    setLastSeenAnnMs(newestMs);
+                    setDismissedUpdateBannerId(latestUnreadUpdate.id);
+                  }}
+                  aria-label="Dismiss update alert"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
           )}
 
           {/* Mobile Search Input */}
@@ -1409,6 +2076,146 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             </div>
           )}
 
+          {/* Annual Year-End Spotlight Banner (Dec 31 12:00 PM Monthly VIP Sale & Gold Coin Giveaway) */}
+          {(resolvedAnnualVipSale.status !== 'disabled' ||
+            resolvedAnnualGiveaway.status !== 'disabled') && (
+            <section className="rounded-2xl border border-amber-500/35 bg-gradient-to-br from-amber-500/12 via-[#2AABEE]/8 to-white dark:to-[#17212B] p-4 space-y-3 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+                    <PartyPopper className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                      កម្មវិធីពិសេសដាច់ឆ្នាំប្រចាំឆ្នាំ (Dec 31 · 12:00 PM)
+                    </div>
+                    <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                      {resolvedAnnualVipSale.status === 'active'
+                        ? `${resolvedAnnualVipSale.config.title} (-${resolvedAnnualVipSale.discountPercent}% OFF)`
+                        : resolvedAnnualGiveaway.config.title}
+                    </div>
+                  </div>
+                </div>
+                {wallet?.shortCode && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/85 dark:bg-[#0E1621]/90 border border-amber-500/35 text-xs font-mono font-bold text-amber-700 dark:text-amber-300">
+                    កូដផ្សងសំណាងអ្នក៖ #{wallet.shortCode}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                {resolvedAnnualVipSale.status !== 'disabled' && (
+                  <div className="rounded-xl border border-amber-500/25 bg-white/80 dark:bg-[#0E1621]/80 p-3 flex flex-col justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1">
+                          <Crown className="w-3.5 h-3.5 text-amber-500" />
+                          Monthly VIP -{resolvedAnnualVipSale.discountPercent}%
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            resolvedAnnualVipSale.status === 'active'
+                              ? 'bg-emerald-500 text-white'
+                              : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {resolvedAnnualVipSale.status === 'active' ? 'LIVE NOW' : 'UPCOMING'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                        <span className="line-through text-slate-400 mr-1.5 font-mono">
+                          {resolvedAnnualVipSale.originalPrice} {settings.monthlyVipCurrency}
+                        </span>
+                        <strong className="font-mono text-emerald-600 dark:text-emerald-400">
+                          {resolvedAnnualVipSale.finalPrice} {settings.monthlyVipCurrency}
+                        </strong>{' '}
+                        ·{' '}
+                        {resolvedAnnualVipSale.status === 'active'
+                          ? `នៅសល់ ${formatAnnualCountdownKhmer(resolvedAnnualVipSale.endMs, nowMs)}`
+                          : `ចាប់ផ្តើម ${formatAnnualScheduleDate(
+                              resolvedAnnualVipSale.config.eventMonth,
+                              resolvedAnnualVipSale.config.eventDay,
+                              resolvedAnnualVipSale.config.eventHour,
+                              resolvedAnnualVipSale.config.eventMinute
+                            )}`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setVipModalOpen(true)}
+                      className="w-full py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11px] font-bold transition-colors"
+                    >
+                      {resolvedAnnualVipSale.status === 'active'
+                        ? 'ទិញ Monthly VIP បញ្ចុះតម្លៃឥឡូវ'
+                        : 'មើលព័ត៌មាន Monthly VIP'}
+                    </button>
+                  </div>
+                )}
+
+                {resolvedAnnualGiveaway.status !== 'disabled' && (
+                  <div className="rounded-xl border border-[#2AABEE]/25 bg-white/80 dark:bg-[#0E1621]/80 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1">
+                        <Gift className="w-3.5 h-3.5 text-[#0088CC] dark:text-[#2AABEE]" />
+                        ចែកកាក់ប្រចាំឆ្នាំ ({resolvedAnnualGiveaway.config.totalPoolCoins.toLocaleString()}{' '}
+                        {coinLabel})
+                      </span>
+                      <span className="text-[10px] font-mono font-bold text-[#0088CC] dark:text-[#2AABEE]">
+                        {resolvedAnnualGiveaway.config.winnerCount} នាក់
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                      {resolvedAnnualGiveaway.status === 'completed_this_year' &&
+                      resolvedAnnualGiveaway.latestRound ? (
+                        <span>
+                          បានចែកជូនអ្នកឈ្នះ {resolvedAnnualGiveaway.latestRound.actualWinnerCount} នាក់រួចរាល់! ឆ្នាំក្រោយ៖{' '}
+                          <strong className="font-mono">
+                            {formatAnnualScheduleDate(
+                              resolvedAnnualGiveaway.config.eventMonth,
+                              resolvedAnnualGiveaway.config.eventDay,
+                              resolvedAnnualGiveaway.config.eventHour,
+                              resolvedAnnualGiveaway.config.eventMinute
+                            )}
+                          </strong>
+                        </span>
+                      ) : resolvedAnnualGiveaway.status === 'due_now' ? (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                          ដល់ម៉ោងចាប់ឆ្នោតចែករង្វាន់ហើយ! សូមរង់ចាំប្រអប់ Pop-Up កាដូកាក់មាស។
+                        </span>
+                      ) : (
+                        <span>
+                          ចាប់ផ្តើម{' '}
+                          <strong className="font-mono">
+                            {formatAnnualScheduleDate(
+                              resolvedAnnualGiveaway.config.eventMonth,
+                              resolvedAnnualGiveaway.config.eventDay,
+                              resolvedAnnualGiveaway.config.eventHour,
+                              resolvedAnnualGiveaway.config.eventMinute
+                            )}
+                          </strong>{' '}
+                          ({formatAnnualCountdownKhmer(resolvedAnnualGiveaway.scheduledAtMs, nowMs)})
+                        </span>
+                      )}
+                    </div>
+                    {resolvedAnnualGiveaway.latestRound &&
+                      resolvedAnnualGiveaway.latestRound.winners.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {resolvedAnnualGiveaway.latestRound.winners.slice(0, 6).map((w) => (
+                            <span
+                              key={`${w.shortCode}-${w.transferId}`}
+                              className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-mono font-bold"
+                            >
+                              #{w.shortCode} (+{w.amount.toLocaleString()})
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
           {/* Interactive Filter Controls */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -1418,13 +2225,21 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                     { id: 'all', label: 'All Feed' },
                     { id: 'movie', label: 'Movies' },
                     { id: 'series', label: 'Series' },
+                    ...(settings.communityEnabled !== false
+                      ? [
+                          {
+                            id: 'community' as const,
+                            label: `រឿងទូទៅ (${visibleCommunityCount})`,
+                          },
+                        ]
+                      : []),
                     ...(resolvedCoinEvent.status === 'active'
                       ? [{ id: 'event_sale' as const, label: `Event ${resolvedCoinEvent.discountBadgeText}` }]
                       : []),
                     { id: 'coins', label: coinLabel },
                     { id: 'vip', label: 'VIP Only' },
                   ] as Array<{
-                    id: 'all' | 'movie' | 'series' | 'vip' | 'coins' | 'event_sale';
+                    id: 'all' | 'movie' | 'series' | 'community' | 'vip' | 'coins' | 'event_sale';
                     label: string;
                   }>
                 ).map((tab) => (
@@ -1432,17 +2247,22 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                     key={tab.id}
                     type="button"
                     onClick={() => setTypeFilter(tab.id)}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
+                    className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
                       typeFilter === tab.id
                         ? tab.id === 'event_sale'
                           ? 'bg-rose-500 text-white'
+                          : tab.id === 'community'
+                          ? 'bg-emerald-600 text-white'
                           : 'bg-[#0088CC] text-white'
                         : tab.id === 'event_sale'
                         ? 'text-rose-600 dark:text-rose-400 hover:bg-rose-500/10'
+                        : tab.id === 'community'
+                        ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    {tab.label}
+                    {tab.id === 'community' && <Users className="w-3.5 h-3.5" />}
+                    <span>{tab.label}</span>
                   </button>
                 ))}
               </div>
@@ -1455,23 +2275,25 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               )}
             </div>
 
-            {/* Mobile Horizontal Category Bar */}
-            <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto pb-1">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
-                    selectedCategory === cat
-                      ? 'border-[#2AABEE] bg-[#2AABEE]/15 text-[#0088CC] dark:text-[#2AABEE]'
-                      : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
+            {/* Mobile Horizontal Category Bar (Official Feed only) */}
+            {typeFilter !== 'community' && (
+              <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto pb-1">
+                {categories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                      selectedCategory === cat
+                        ? 'border-[#2AABEE] bg-[#2AABEE]/15 text-[#0088CC] dark:text-[#2AABEE]'
+                        : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Top Banner Ad Slot (Free Users Only) */}
@@ -1500,8 +2322,21 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             />
           )}
 
-          {/* Vertical Channel Feed */}
-          {loading ? (
+          {/* Separated Community Stories Feed ("រឿងទូទៅ") OR Official Admin Vertical Channel Feed */}
+          {typeFilter === 'community' ? (
+            <CommunityMoviesSection
+              posts={communityPosts}
+              wallet={wallet}
+              settings={settings}
+              fraudProfile={fraudProfileRef.current}
+              onWatchCommunityPost={handleWatchCommunityPost}
+              onWalletUpdated={setWallet}
+              onNotify={(msg, tone = 'info') => {
+                setCommunityToast({ msg, tone });
+                window.setTimeout(() => setCommunityToast(null), 6000);
+              }}
+            />
+          ) : loading ? (
             <div className="space-y-4">
               {[1, 2].map((n) => (
                 <div
@@ -1684,15 +2519,17 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono mt-0.5">
-                  {`${typeof window !== 'undefined' ? window.location.origin : ''}/?ref=${walletCode}`}
+                  {personalInviteLink}
+                </div>
+                <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium mt-0.5">
+                  ✓ តំណ Link ចាស់-ថ្មី &amp; Share បន្តបន្ទាប់ សុទ្ធតែទទួលបានរឿងថ្មីៗ និងការ Update ពី Admin ផ្ទាល់
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
-                    const url = `${window.location.origin}/?ref=${walletCode}`;
-                    void navigator.clipboard.writeText(url);
+                    void navigator.clipboard.writeText(personalInviteLink);
                     setCopiedQuickLink(true);
                     setTimeout(() => setCopiedQuickLink(false), 1800);
                   }}
@@ -1717,7 +2554,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             </div>
 
             <SocialInviteShareBar
-              inviteLink={`${typeof window !== 'undefined' ? window.location.origin : ''}/?ref=${walletCode}`}
+              inviteLink={personalInviteLink}
               channelName={settings.channelName}
               rewardCoins={rewardCoins}
               coinLabel={coinLabel}
@@ -1846,16 +2683,63 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
       <PreLinkAdModal
         target={preLinkTarget}
         settings={settings}
-        ads={ads}
-        sponsors={sponsors}
+        ads={rotatedAds}
+        sponsors={rotatedSponsors}
         promoVideos={promoVideos}
         distroKidCards={effectiveDistroKidCards}
+        rotationEpoch={rotationEpoch}
         onClose={() => setPreLinkTarget(null)}
         onOpenVip={() => setVipModalOpen(true)}
         onClickAd={(ad) => handleTrackAdClick(ad, false)}
         onClickSponsor={(sp) => handleTrackSponsorClick(sp, false)}
         onClickPromo={(pr) => handleTrackPromoClick(pr, false)}
         onClickDistroKidCard={(card) => handleTrackDistroKidClick(card, false)}
+        onClickCommunityUserAd={(postId) => void incrementCommunityPostUserAdClicks(postId, effectiveSafeMode)}
+        onAuthorizedWatch={openGuardedVideo}
+        onSecurityViolation={handleProtectionViolation}
+      />
+
+      {/* Automatic Pop-Up Message Box to Claim Admin-Sent or Annual Giveaway Gold Coins */}
+      {giftModalOpen && pendingGifts.length > 0 && (
+        <CoinGiftClaimModal
+          gifts={pendingGifts}
+          wallet={wallet}
+          coinLabel={coinLabel}
+          onClaimed={(updatedWallet, claimedTransfer) => {
+            setWallet(updatedWallet);
+            setPendingGifts((prev) => {
+              const remaining = prev.filter((g) => g.id !== claimedTransfer.id);
+              if (remaining.length === 0) {
+                setGiftModalOpen(false);
+              }
+              return remaining;
+            });
+            setTopUpApprovedToast(
+              `អបអរសាទរ! អ្នកបានទទួល +${claimedTransfer.amount.toLocaleString()} ${coinLabel} ចូលកាបូប #${updatedWallet.shortCode || walletCode} រួចរាល់!`
+            );
+          }}
+          onClose={() => {
+            dismissedGiftBatchKeyRef.current = pendingGifts
+              .map((g) => g.id)
+              .sort()
+              .join(',');
+            setGiftModalOpen(false);
+          }}
+        />
+      )}
+
+      {/* Protected Video Player Modal (Anti-Download, Anti-Screen Capture, Dynamic Watermark, Watch-Pass Verification) */}
+      <ProtectedVideoPlayerModal
+        open={Boolean(protectedPlayerState)}
+        target={protectedPlayerState?.target || null}
+        watchToken={protectedPlayerState?.token || null}
+        protectionConfig={effectiveProtection}
+        walletCode={walletCode}
+        deviceId={deviceId}
+        violationCount={violationCount}
+        isLocked={isProtectionLocked}
+        onViolation={handleProtectionViolation}
+        onClose={() => setProtectedPlayerState(null)}
       />
 
       {/* Gold Coin Video Unlock Confirmation Modal */}
@@ -1881,11 +2765,16 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         walletCode={walletCode}
         wallet={wallet}
         movies={movies}
-        ads={ads}
-        sponsors={sponsors}
+        ads={rotatedAds}
+        sponsors={rotatedSponsors}
         promoVideos={promoVideos}
         distroKidCards={effectiveDistroKidCards}
         pendingTopUpRequest={pendingTopUpRequest}
+        pendingGiftsCount={pendingGifts.length}
+        onOpenGiftClaimModal={() => {
+          setWalletModalOpen(false);
+          setGiftModalOpen(true);
+        }}
         onPendingTopUpRequestIdChange={setPendingTopUpRequestId}
         onWalletUpdated={setWallet}
         onWalletCodeChange={(nextCode, restored) => {
@@ -1917,7 +2806,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         isOpen={notifOpen}
         onClose={() => setNotifOpen(false)}
         announcements={announcements}
+        movies={movies}
         onSelectMovieId={scrollToMovie}
+        browserNotifEnabled={browserNotifEnabled}
+        browserNotifPermission={browserNotifPermission}
+        onToggleBrowserNotif={() => void handleToggleBrowserNotif()}
+        onRefreshNow={() => void handleManualRefreshUpdates()}
+        refreshing={refreshingUpdates}
       />
 
       {/* Standard Usage Notes & How-to-Watch Guide Modal */}
