@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Crown, Edit3, Pin, Plus, Trash2, X } from 'lucide-react';
+import { Coins, Crown, Edit3, Pin, Plus, Trash2, X } from 'lucide-react';
 import { createAnnouncement, deleteMovie, upsertMovie } from '../../lib/firestoreService';
 import { generateDocumentId } from '../../lib/deviceVip';
 import { ImageSourceInput } from '../ImageSourceInput';
@@ -24,6 +24,7 @@ interface MovieFormState {
   year: number;
   quality: string;
   isVipOnly: boolean;
+  coinPrice: number;
   isPinned: boolean;
   primaryUrl: string;
   backupUrl: string;
@@ -46,6 +47,7 @@ function createEmptyMovieForm(): MovieFormState {
     year: new Date().getFullYear(),
     quality: '1080p Full HD',
     isVipOnly: false,
+    coinPrice: 0,
     isPinned: false,
     primaryUrl: '',
     backupUrl: '',
@@ -96,11 +98,12 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
       year: m.year || new Date().getFullYear(),
       quality: m.quality || '1080p Full HD',
       isVipOnly: m.isVipOnly,
+      coinPrice: Math.max(0, Number(m.coinPrice) || 0),
       isPinned: m.isPinned,
       primaryUrl: m.primaryUrl || '',
       backupUrl: m.backupUrl || '',
       provider: m.provider || 'google_drive',
-      episodes: m.episodes || [],
+      episodes: (m.episodes || []).map((ep) => ({ ...ep, coinPrice: Math.max(0, Number(ep.coinPrice) || 0) })),
       views: m.views || 0,
       notifyUsers: false,
     });
@@ -119,6 +122,7 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
       provider: 'google_drive',
       duration: '45m',
       isVipOnly: false,
+      coinPrice: 0,
     };
     setEditing({
       ...editing,
@@ -169,6 +173,7 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
           year: editing.year,
           quality: editing.quality,
           isVipOnly: editing.isVipOnly,
+          coinPrice: Math.max(0, Math.floor(Number(editing.coinPrice) || 0)),
           isPinned: editing.isPinned,
           primaryUrl: editing.primaryUrl,
           backupUrl: editing.backupUrl,
@@ -215,6 +220,7 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
           year: m.year,
           quality: m.quality,
           isVipOnly: field === 'isVipOnly' ? !m.isVipOnly : m.isVipOnly,
+          coinPrice: m.coinPrice || 0,
           isPinned: field === 'isPinned' ? !m.isPinned : m.isPinned,
           primaryUrl: m.primaryUrl,
           backupUrl: m.backupUrl,
@@ -430,6 +436,50 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
             />
           </div>
 
+          {/* Access Lock Controls: VIP-Only + Gold Coins Price */}
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                <Coins className="w-4 h-4" />
+                <span>Gold Coins Lock (កំណត់តម្លៃកាក់មាសលើវីដេអូ)</span>
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                0 = Free · VIP always unlocks free
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  value={editing.coinPrice}
+                  onChange={(e) =>
+                    setEditing({ ...editing, coinPrice: Math.max(0, Math.floor(Number(e.target.value) || 0)) })
+                  }
+                  className="w-28 px-3 py-2 text-sm font-mono font-semibold rounded-xl border border-amber-500/40 bg-white dark:bg-[#0E1621]"
+                />
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">កាក់មាស</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[0, 5, 10, 20, 50].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setEditing({ ...editing, coinPrice: preset })}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-semibold border transition-colors ${
+                      editing.coinPrice === preset
+                        ? 'bg-amber-500 border-amber-500 text-slate-950'
+                        : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-slate-600 dark:text-slate-300 hover:border-amber-500/50'
+                    }`}
+                  >
+                    {preset === 0 ? 'Free' : `${preset}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
           {/* Toggles */}
           <div className="flex flex-wrap items-center gap-5 pt-1 text-sm">
             <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -491,7 +541,24 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
                   <span className="text-xs font-mono font-semibold text-slate-500">
                     Episode #{idx + 1}
                   </span>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 text-xs">
+                      <Coins className="w-3.5 h-3.5 text-amber-500" />
+                      <input
+                        type="number"
+                        min={0}
+                        max={1000000}
+                        value={ep.coinPrice || 0}
+                        onChange={(e) =>
+                          updateEpisode(idx, {
+                            coinPrice: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                          })
+                        }
+                        title="Gold Coins price for this episode (0 = free)"
+                        className="w-16 px-2 py-1 text-xs font-mono rounded-lg border border-amber-500/35 bg-white dark:bg-[#17212B]"
+                      />
+                      <span className="text-[11px] text-slate-500">កាក់</span>
+                    </label>
                     <label className="inline-flex items-center gap-1.5 text-xs">
                       <input
                         type="checkbox"
@@ -602,6 +669,15 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
                       <>
                         <span>·</span>
                         <span className="text-amber-600 dark:text-amber-400 font-sans font-semibold">VIP</span>
+                      </>
+                    )}
+                    {(m.coinPrice || 0) > 0 && (
+                      <>
+                        <span>·</span>
+                        <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400 font-sans font-semibold">
+                          <Coins className="w-3 h-3" />
+                          {m.coinPrice} កាក់មាស
+                        </span>
                       </>
                     )}
                     {m.isPinned && (

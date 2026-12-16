@@ -5,6 +5,8 @@ const VIP_SESSION_KEY = 'cinestream_vip_session_v1';
 const PENDING_REQUEST_KEY = 'cinestream_pending_vip_request_v1';
 const LAST_SEEN_ANNOUNCEMENT_KEY = 'cinestream_last_seen_announcement_v1';
 const THEME_KEY = 'cinestream_theme_v1';
+const WALLET_CODE_KEY = 'cinestream_wallet_code_v1';
+const REFERRAL_CLAIMED_KEY = 'cinestream_referral_claimed_v1';
 
 function randomAlphanumeric(length: number, alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'): string {
   const bytes = new Uint8Array(length);
@@ -38,6 +40,57 @@ export function generateVipRecoveryCode(): string {
   const digits = randomAlphanumeric(4, '0123456789');
   const suffix = randomAlphanumeric(2, 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789');
   return `VIP-${digits}-${suffix}`;
+}
+
+export function generateWalletCode(): string {
+  const part1 = randomAlphanumeric(4, 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789');
+  const part2 = randomAlphanumeric(4, '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ');
+  return `GLD-${part1}-${part2}`;
+}
+
+export function getOrCreateWalletCode(): string {
+  try {
+    const existing = localStorage.getItem(WALLET_CODE_KEY);
+    if (existing && /^[A-Z0-9-]{4,40}$/.test(existing)) {
+      return existing;
+    }
+    const fresh = generateWalletCode();
+    localStorage.setItem(WALLET_CODE_KEY, fresh);
+    return fresh;
+  } catch {
+    return generateWalletCode();
+  }
+}
+
+export function saveWalletCode(code: string): void {
+  try {
+    const cleaned = code.trim().toUpperCase();
+    if (/^[A-Z0-9-]{4,40}$/.test(cleaned)) {
+      localStorage.setItem(WALLET_CODE_KEY, cleaned);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function hasLocalReferralBeenProcessed(): boolean {
+  try {
+    return localStorage.getItem(REFERRAL_CLAIMED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markLocalReferralProcessed(): void {
+  try {
+    localStorage.setItem(REFERRAL_CLAIMED_KEY, '1');
+  } catch {
+    // ignore
+  }
+}
+
+export function buildVideoUnlockKey(movieId: string, episodeId?: string): string {
+  return episodeId ? `ep:${movieId}:${episodeId}` : `movie:${movieId}`;
 }
 
 export function getStoredVipSession(): LocalVipSession | null {

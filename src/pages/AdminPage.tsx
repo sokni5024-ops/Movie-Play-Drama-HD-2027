@@ -4,12 +4,14 @@ import {
   ArrowLeft,
   Bell,
   Check,
+  Coins,
   Copy,
   Crown,
   Database,
   Download,
   ExternalLink,
   Film,
+  Flame,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -30,8 +32,10 @@ import {
   exportFullFirestoreBackup,
   getEstimatedStorageFromData,
   subscribeAds,
+  subscribeAllReferralsAdmin,
   subscribeAllVipPassesAdmin,
   subscribeAllVipRequestsAdmin,
+  subscribeAllWalletsAdmin,
   subscribeAnnouncements,
   subscribeChannelSettings,
   subscribeMovies,
@@ -41,11 +45,14 @@ import {
 import { getQuotaUsage, type DailyQuotaUsage } from '../lib/quotaGuard';
 import { DEFAULT_CHANNEL_SETTINGS } from '../lib/seedData';
 import { AdminBackupSettingsTab } from '../components/admin/AdminBackupSettingsTab';
+import { AdminCoinEventTab } from '../components/admin/AdminCoinEventTab';
+import { AdminCoinsTab } from '../components/admin/AdminCoinsTab';
 import { AdminDashboardTab } from '../components/admin/AdminDashboardTab';
 import { AdminMonetizationTab } from '../components/admin/AdminMonetizationTab';
 import { AdminMoviesTab } from '../components/admin/AdminMoviesTab';
 import { AdminNotificationsTab } from '../components/admin/AdminNotificationsTab';
 import { AdminVipTab } from '../components/admin/AdminVipTab';
+import { evaluateCoinDiscountEvent } from '../lib/coinDiscountEngine';
 import type {
   AdItem,
   AnnouncementItem,
@@ -53,12 +60,22 @@ import type {
   ChannelSettings,
   Movie,
   PromoVideoItem,
+  ReferralRecord,
   SponsorItem,
+  UserWallet,
   VipPassItem,
   VipRequestItem,
 } from '../types/models';
 
-type AdminTab = 'dashboard' | 'movies' | 'monetization' | 'vip' | 'notifications' | 'backup';
+type AdminTab =
+  | 'dashboard'
+  | 'movies'
+  | 'monetization'
+  | 'vip'
+  | 'coins'
+  | 'events'
+  | 'notifications'
+  | 'backup';
 
 interface AdminPageProps {
   theme: 'dark' | 'light';
@@ -83,6 +100,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
   const [vipRequests, setVipRequests] = useState<VipRequestItem[]>([]);
   const [vipPasses, setVipPasses] = useState<VipPassItem[]>([]);
+  const [wallets, setWallets] = useState<UserWallet[]>([]);
+  const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
   const [permissionError, setPermissionError] = useState<string | null>(null);
 
   const [quotaUsage, setQuotaUsage] = useState<DailyQuotaUsage>(() => getQuotaUsage());
@@ -127,6 +146,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
       subscribeAnnouncements(false, 20, setAnnouncements, handleErr),
       subscribeAllVipRequestsAdmin(setVipRequests, handleErr),
       subscribeAllVipPassesAdmin(setVipPasses, handleErr),
+      subscribeAllWalletsAdmin(setWallets, handleErr),
+      subscribeAllReferralsAdmin(setReferrals, handleErr),
     ];
 
     return () => {
@@ -160,15 +181,27 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
         announcements,
         vipRequests,
         vipPasses,
+        wallets,
+        referrals,
         settings,
       }),
-    [movies, ads, sponsors, promoVideos, announcements, vipRequests, vipPasses, settings]
+    [movies, ads, sponsors, promoVideos, announcements, vipRequests, vipPasses, wallets, referrals, settings]
   );
 
   const pendingPaymentCount = useMemo(
     () => vipRequests.filter((r) => r.status === 'pending').length,
     [vipRequests]
   );
+
+  const liveDiscountEventCount = useMemo(() => {
+    const ev = evaluateCoinDiscountEvent(
+      settings.coinDiscountEvent,
+      movies,
+      Date.now(),
+      settings.coinLabel || 'កាក់មាស'
+    );
+    return ev.status === 'active' ? ev.discountedMovies.length : 0;
+  }, [settings.coinDiscountEvent, settings.coinLabel, movies]);
 
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
@@ -299,6 +332,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
       label: 'VIP & QR Payments',
       icon: <Crown className="w-4 h-4" />,
       badge: pendingPaymentCount,
+    },
+    {
+      id: 'coins',
+      label: 'Gold Coins & Referrals',
+      icon: <Coins className="w-4 h-4" />,
+    },
+    {
+      id: 'events',
+      label: 'Event បញ្ចុះតម្លៃកាក់',
+      icon: <Flame className="w-4 h-4" />,
+      badge: liveDiscountEventCount,
     },
     {
       id: 'notifications',
@@ -484,6 +528,23 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
             settings={settings}
             vipRequests={vipRequests}
             vipPasses={vipPasses}
+          />
+        )}
+
+        {activeTab === 'coins' && (
+          <AdminCoinsTab
+            settings={settings}
+            wallets={wallets}
+            referrals={referrals}
+            onJumpToMovies={() => setActiveTab('movies')}
+          />
+        )}
+
+        {activeTab === 'events' && (
+          <AdminCoinEventTab
+            settings={settings}
+            movies={movies}
+            onJumpToMovies={() => setActiveTab('movies')}
           />
         )}
 

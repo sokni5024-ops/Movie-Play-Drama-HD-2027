@@ -40,9 +40,12 @@ import type {
   AnnouncementItem,
   BackupSnapshot,
   ChannelSettings,
+  CoinTransaction,
   Movie,
   PromoVideoItem,
+  ReferralRecord,
   SponsorItem,
+  UserWallet,
   VipPassItem,
   VipPlanType,
   VipRequestItem,
@@ -154,6 +157,73 @@ export async function saveChannelSettings(settings: ChannelSettings): Promise<vo
       safeModeAutoThreshold: Math.max(50, Math.min(99, Number(settings.safeModeAutoThreshold) || 85)),
       cacheTtlMinutes: Math.max(1, Math.min(1440, Number(settings.cacheTtlMinutes) || 20)),
       backupFrequency: settings.backupFrequency || 'daily',
+      referralEnabled: settings.referralEnabled !== false,
+      referralRewardCoins: Math.max(0, Math.min(100000, Math.floor(Number(settings.referralRewardCoins ?? 10) || 0))),
+      referralWelcomeCoins: Math.max(0, Math.min(100000, Math.floor(Number(settings.referralWelcomeCoins ?? 0) || 0))),
+      coinLabel: (settings.coinLabel || 'កាក់មាស').trim().slice(0, 40) || 'កាក់មាស',
+      ...(settings.coinDiscountEvent
+        ? {
+            coinDiscountEvent: {
+              enabled: Boolean(settings.coinDiscountEvent.enabled),
+              title: (settings.coinDiscountEvent.title || 'Event បញ្ចុះតម្លៃកាក់មាស')
+                .trim()
+                .slice(0, 120),
+              startDateIso: (settings.coinDiscountEvent.startDateIso || '').trim().slice(0, 40),
+              durationHours: Math.max(
+                1,
+                Math.min(744, Math.floor(Number(settings.coinDiscountEvent.durationHours) || 72))
+              ),
+              recurrence: (
+                ['monthly_auto', 'weekly_auto', 'interval_auto', 'once'] as const
+              ).includes(settings.coinDiscountEvent.recurrence)
+                ? settings.coinDiscountEvent.recurrence
+                : 'monthly_auto',
+              cooldownHours: Math.max(
+                0,
+                Math.min(8760, Math.floor(Number(settings.coinDiscountEvent.cooldownHours) || 0))
+              ),
+              targetMode:
+                settings.coinDiscountEvent.targetMode === 'selected_movies'
+                  ? 'selected_movies'
+                  : 'all_coin_movies',
+              selectedMovieIds: Array.isArray(settings.coinDiscountEvent.selectedMovieIds)
+                ? settings.coinDiscountEvent.selectedMovieIds
+                    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+                    .slice(0, 100)
+                : [],
+              autoRandomEnabled: Boolean(settings.coinDiscountEvent.autoRandomEnabled),
+              randomPickCount: Math.max(
+                1,
+                Math.min(50, Math.floor(Number(settings.coinDiscountEvent.randomPickCount) || 3))
+              ),
+              randomSeed: Math.max(
+                1,
+                Math.min(999999999, Math.floor(Number(settings.coinDiscountEvent.randomSeed) || 202612))
+              ),
+              discountMode: (
+                ['recommended_auto', 'custom_percent', 'custom_fixed'] as const
+              ).includes(settings.coinDiscountEvent.discountMode)
+                ? settings.coinDiscountEvent.discountMode
+                : 'recommended_auto',
+              discountPercent: Math.max(
+                1,
+                Math.min(90, Math.floor(Number(settings.coinDiscountEvent.discountPercent) || 30))
+              ),
+              discountFixedCoins: Math.max(
+                1,
+                Math.min(100000, Math.floor(Number(settings.coinDiscountEvent.discountFixedCoins) || 5))
+              ),
+              recommendedMinPercent: Math.max(
+                5,
+                Math.min(80, Math.floor(Number(settings.coinDiscountEvent.recommendedMinPercent) || 20))
+              ),
+              recommendedMaxPercent: Math.max(
+                5,
+                Math.min(90, Math.floor(Number(settings.coinDiscountEvent.recommendedMaxPercent) || 50))
+              ),
+            },
+          }
+        : {}),
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'settings', 'channel'), payload);
@@ -268,11 +338,15 @@ export async function upsertMovie(movie: Omit<Movie, 'createdAt' | 'updatedAt'>,
       year: Math.max(1900, Math.min(2100, Number(movie.year) || new Date().getFullYear())),
       quality: (movie.quality || '1080p HD').trim().slice(0, 30),
       isVipOnly: Boolean(movie.isVipOnly),
+      coinPrice: Math.max(0, Math.min(1000000, Math.floor(Number(movie.coinPrice) || 0))),
       isPinned: Boolean(movie.isPinned),
       primaryUrl: (movie.primaryUrl || '').trim().slice(0, 1000),
       backupUrl: (movie.backupUrl || '').trim().slice(0, 1000),
       provider: movie.provider || 'google_drive',
-      episodes: (movie.episodes || []).slice(0, 100),
+      episodes: (movie.episodes || []).slice(0, 100).map((ep) => ({
+        ...ep,
+        coinPrice: Math.max(0, Math.min(1000000, Math.floor(Number(ep.coinPrice) || 0))),
+      })),
       views: Math.max(0, Number(movie.views) || 0),
       updatedAt: serverTimestamp(),
     };
@@ -730,6 +804,306 @@ export async function deleteVipPass(vipCode: string): Promise<void> {
   }
 }
 
+// ==================== GOLD COIN WALLET, REFERRALS & VIDEO UNLOCK ====================
+function normalizeWalletCode(raw: string | undefined | null): string {
+  const cleaned = (raw || '').trim().toUpperCase();
+  return /^[A-Z0-9-]{4,40}$/.test(cleaned) ? cleaned : '';
+}
+
+export function subscribeUserWallet(
+  walletCode: string,
+  onData: (wallet: UserWallet | null) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const code = normalizeWalletCode(walletCode);
+  if (!code) {
+    onData(null);
+    return () => {};
+  }
+  const path = `wallets/${code}`;
+  return onSnapshot(
+    doc(db, 'wallets', code),
+    (snap) => {
+      trackFirestoreOps({ reads: 1 });
+      if (!snap.exists()) {
+        onData(null);
+      } else {
+        onData({ id: snap.id, ...(snap.data() as Omit<UserWallet, 'id'>) });
+      }
+    },
+    (error) => {
+      onError?.(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export async function lookupWalletByCode(rawCode: string): Promise<UserWallet | null> {
+  const code = normalizeWalletCode(rawCode);
+  if (!code) return null;
+  const path = `wallets/${code}`;
+  try {
+    const snap = await getDoc(doc(db, 'wallets', code));
+    trackFirestoreOps({ reads: 1 });
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<UserWallet, 'id'>) };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function ensureUserWalletAndClaimReferral(params: {
+  walletCode: string;
+  deviceId: string;
+  referrerCode?: string | null;
+  settings: ChannelSettings;
+}): Promise<{ wallet: UserWallet | null; referralAwarded: boolean; welcomeCoins: number }> {
+  const code = normalizeWalletCode(params.walletCode);
+  if (!code) return { wallet: null, referralAwarded: false, welcomeCoins: 0 };
+
+  const refCode = normalizeWalletCode(params.referrerCode);
+  const referralEnabled = params.settings.referralEnabled !== false;
+  const rewardCoins = Math.max(0, Math.floor(Number(params.settings.referralRewardCoins ?? 10) || 0));
+  const welcomeCoins = Math.max(0, Math.floor(Number(params.settings.referralWelcomeCoins ?? 0) || 0));
+
+  const walletRef = doc(db, 'wallets', code);
+  const existingSnap = await getDoc(walletRef);
+  trackFirestoreOps({ reads: 1 });
+
+  let canClaimReferral = false;
+  let referrerWallet: UserWallet | null = null;
+
+  if (referralEnabled && refCode && refCode !== code) {
+    const [existingRefClaim, referrerSnap] = await Promise.all([
+      getDoc(doc(db, 'referrals', params.deviceId)),
+      getDoc(doc(db, 'wallets', refCode)),
+    ]);
+    trackFirestoreOps({ reads: 2 });
+    if (!existingRefClaim.exists() && referrerSnap.exists()) {
+      const refData = referrerSnap.data() as Omit<UserWallet, 'id'>;
+      // Block self-referral even if walletCode differs on same device
+      if (refData.deviceId !== params.deviceId) {
+        canClaimReferral = true;
+        referrerWallet = { id: referrerSnap.id, ...refData };
+      }
+    }
+  }
+
+  const nowMs = Date.now();
+  const batch = writeBatch(db);
+  let writeOps = 0;
+  let appliedWelcome = 0;
+
+  if (!existingSnap.exists()) {
+    const initialBalance = canClaimReferral ? welcomeCoins : 0;
+    appliedWelcome = initialBalance;
+    const initialTransactions: CoinTransaction[] =
+      initialBalance > 0
+        ? [
+            {
+              id: generateDocumentId('tx'),
+              type: 'welcome_bonus',
+              amount: initialBalance,
+              title: `Welcome Bonus from ${refCode}`,
+              createdAtMs: nowMs,
+            },
+          ]
+        : [];
+
+    batch.set(walletRef, {
+      walletCode: code,
+      deviceId: params.deviceId,
+      balance: initialBalance,
+      totalEarned: initialBalance,
+      totalSpent: 0,
+      referralCount: 0,
+      referredByCode: canClaimReferral ? refCode : '',
+      unlockedItems: [],
+      recentTransactions: initialTransactions,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    writeOps++;
+  }
+
+  if (canClaimReferral && referrerWallet) {
+    const referralDocRef = doc(db, 'referrals', params.deviceId);
+    batch.set(referralDocRef, {
+      referredDeviceId: params.deviceId,
+      referredWalletCode: code,
+      referrerWalletCode: refCode,
+      rewardCoins,
+      welcomeCoins,
+      createdAt: serverTimestamp(),
+    });
+    writeOps++;
+
+    const inviterTx: CoinTransaction = {
+      id: generateDocumentId('tx'),
+      type: 'referral_reward',
+      amount: rewardCoins,
+      title: `Invited Friend (${code})`,
+      createdAtMs: nowMs,
+    };
+    const nextInviterTransactions = [inviterTx, ...(referrerWallet.recentTransactions || [])].slice(0, 50);
+
+    batch.update(doc(db, 'wallets', refCode), {
+      balance: (referrerWallet.balance || 0) + rewardCoins,
+      totalEarned: (referrerWallet.totalEarned || 0) + rewardCoins,
+      referralCount: (referrerWallet.referralCount || 0) + 1,
+      recentTransactions: nextInviterTransactions,
+      updatedAt: serverTimestamp(),
+    });
+    writeOps++;
+  }
+
+  if (writeOps > 0) {
+    await batch.commit();
+    trackFirestoreOps({ writes: writeOps });
+  }
+
+  const latestSnap = await getDoc(walletRef);
+  trackFirestoreOps({ reads: 1 });
+  return {
+    wallet: latestSnap.exists()
+      ? ({ id: latestSnap.id, ...(latestSnap.data() as Omit<UserWallet, 'id'>) } as UserWallet)
+      : null,
+    referralAwarded: canClaimReferral,
+    welcomeCoins: appliedWelcome,
+  };
+}
+
+export async function unlockVideoWithCoins(params: {
+  wallet: UserWallet;
+  unlockKey: string;
+  title: string;
+  coinPrice: number;
+}): Promise<UserWallet> {
+  const cost = Math.max(1, Math.floor(params.coinPrice));
+  if (params.wallet.unlockedItems.includes(params.unlockKey)) {
+    return params.wallet;
+  }
+  if (params.wallet.balance < cost) {
+    throw new Error('Not enough Gold Coins in your wallet.');
+  }
+
+  const nextBalance = params.wallet.balance - cost;
+  const nextTotalSpent = (params.wallet.totalSpent || 0) + cost;
+  const nextUnlocked = [...params.wallet.unlockedItems, params.unlockKey].slice(-500);
+  const tx: CoinTransaction = {
+    id: generateDocumentId('tx'),
+    type: 'video_unlock',
+    amount: -cost,
+    title: params.title.slice(0, 140),
+    targetKey: params.unlockKey,
+    createdAtMs: Date.now(),
+  };
+  const nextTransactions = [tx, ...(params.wallet.recentTransactions || [])].slice(0, 50);
+
+  const path = `wallets/${params.wallet.walletCode}`;
+  try {
+    await updateDoc(doc(db, 'wallets', params.wallet.walletCode), {
+      balance: nextBalance,
+      totalSpent: nextTotalSpent,
+      unlockedItems: nextUnlocked,
+      recentTransactions: nextTransactions,
+      updatedAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
+    return {
+      ...params.wallet,
+      balance: nextBalance,
+      totalSpent: nextTotalSpent,
+      unlockedItems: nextUnlocked,
+      recentTransactions: nextTransactions,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeAllWalletsAdmin(
+  onData: (items: UserWallet[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'wallets'), orderBy('updatedAt', 'desc'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      trackFirestoreOps({ reads: Math.max(1, snap.size) });
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<UserWallet, 'id'>) })));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'wallets');
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribeAllReferralsAdmin(
+  onData: (items: ReferralRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'referrals'), orderBy('createdAt', 'desc'), limit(150));
+  return onSnapshot(
+    q,
+    (snap) => {
+      trackFirestoreOps({ reads: Math.max(1, snap.size) });
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReferralRecord, 'id'>) })));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'referrals');
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function adjustUserWalletCoinsAdmin(params: {
+  wallet: UserWallet;
+  delta: number;
+  note: string;
+}): Promise<void> {
+  const amount = Math.trunc(params.delta);
+  if (amount === 0) return;
+
+  const nextBalance = Math.max(0, (params.wallet.balance || 0) + amount);
+  const actualDelta = nextBalance - (params.wallet.balance || 0);
+  if (actualDelta === 0) return;
+
+  const nextTotalEarned =
+    actualDelta > 0 ? (params.wallet.totalEarned || 0) + actualDelta : params.wallet.totalEarned || 0;
+  const nextTotalSpent =
+    actualDelta < 0 ? (params.wallet.totalSpent || 0) + Math.abs(actualDelta) : params.wallet.totalSpent || 0;
+
+  const tx: CoinTransaction = {
+    id: generateDocumentId('tx'),
+    type: actualDelta > 0 ? 'admin_grant' : 'admin_deduct',
+    amount: actualDelta,
+    title: params.note.trim().slice(0, 120) || (actualDelta > 0 ? 'Admin Bonus Coins' : 'Admin Adjustment'),
+    createdAtMs: Date.now(),
+  };
+  const nextTransactions = [tx, ...(params.wallet.recentTransactions || [])].slice(0, 50);
+
+  const path = `wallets/${params.wallet.walletCode}`;
+  try {
+    await updateDoc(doc(db, 'wallets', params.wallet.walletCode), {
+      balance: nextBalance,
+      totalEarned: nextTotalEarned,
+      totalSpent: nextTotalSpent,
+      recentTransactions: nextTransactions,
+      updatedAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 // ==================== QUOTA TELEMETRY SYNC (ADMIN) ====================
 export async function syncQuotaMetricToFirestore(estimatedStorageBytes: number, autoThreshold: number): Promise<void> {
   const usage = trackFirestoreOps({ estimatedStorageBytes });
@@ -838,6 +1212,8 @@ export async function exportFullFirestoreBackup(
     'announcements',
     'vip_requests',
     'vip_passes',
+    'wallets',
+    'referrals',
   ] as const;
 
   const collectionsData: BackupSnapshot['collections'] = {
@@ -849,6 +1225,8 @@ export async function exportFullFirestoreBackup(
     announcements: [],
     vip_requests: [],
     vip_passes: [],
+    wallets: [],
+    referrals: [],
   };
   const counts: Record<string, number> = {};
   let totalReads = 0;
@@ -873,7 +1251,7 @@ export async function exportFullFirestoreBackup(
 
   return {
     id: generateDocumentId('bkp'),
-    schemaVersion: 1,
+    schemaVersion: 2,
     exportedAt: new Date().toISOString(),
     source,
     counts,
@@ -895,6 +1273,8 @@ export async function importFullFirestoreBackup(snapshot: BackupSnapshot): Promi
     'announcements',
     'vip_requests',
     'vip_passes',
+    'wallets',
+    'referrals',
   ] as const;
 
   let restoredCount = 0;
@@ -922,7 +1302,7 @@ export async function importFullFirestoreBackup(snapshot: BackupSnapshot): Promi
 
       if (colName === 'settings') {
         sanitized.updatedAt = serverTimestamp();
-      } else if (colName === 'announcements') {
+      } else if (colName === 'announcements' || colName === 'referrals') {
         sanitized.createdAt = serverTimestamp();
       } else {
         sanitized.createdAt = serverTimestamp();
@@ -952,6 +1332,8 @@ export function getEstimatedStorageFromData(data: {
   announcements: AnnouncementItem[];
   vipRequests?: VipRequestItem[];
   vipPasses?: VipPassItem[];
+  wallets?: UserWallet[];
+  referrals?: ReferralRecord[];
   settings?: ChannelSettings;
 }): number {
   const bytes = estimateJsonByteSize(data);

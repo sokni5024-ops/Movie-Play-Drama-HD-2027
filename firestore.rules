@@ -61,6 +61,41 @@ service cloud.firestore {
       return val in ['728x90', '300x250', '320x50', 'square', 'full_width', 'popup', 'custom'];
     }
 
+    function isOptionalCoinDiscountEvent(data) {
+      return !('coinDiscountEvent' in data) || (
+        data.coinDiscountEvent is map
+        && data.coinDiscountEvent.keys().hasAll([
+          'enabled', 'title', 'startDateIso', 'durationHours', 'recurrence',
+          'cooldownHours', 'targetMode', 'selectedMovieIds', 'autoRandomEnabled',
+          'randomPickCount', 'randomSeed', 'discountMode', 'discountPercent',
+          'discountFixedCoins', 'recommendedMinPercent', 'recommendedMaxPercent'
+        ])
+        && data.coinDiscountEvent.keys().hasOnly([
+          'enabled', 'title', 'startDateIso', 'durationHours', 'recurrence',
+          'cooldownHours', 'targetMode', 'selectedMovieIds', 'autoRandomEnabled',
+          'randomPickCount', 'randomSeed', 'discountMode', 'discountPercent',
+          'discountFixedCoins', 'recommendedMinPercent', 'recommendedMaxPercent'
+        ])
+        && data.coinDiscountEvent.enabled is bool
+        && isValidString(data.coinDiscountEvent.title, 0, 120)
+        && isValidString(data.coinDiscountEvent.startDateIso, 0, 40)
+        && data.coinDiscountEvent.durationHours is number && data.coinDiscountEvent.durationHours >= 1 && data.coinDiscountEvent.durationHours <= 744
+        && data.coinDiscountEvent.recurrence in ['monthly_auto', 'weekly_auto', 'interval_auto', 'once']
+        && data.coinDiscountEvent.cooldownHours is number && data.coinDiscountEvent.cooldownHours >= 0 && data.coinDiscountEvent.cooldownHours <= 8760
+        && data.coinDiscountEvent.targetMode in ['all_coin_movies', 'selected_movies']
+        && data.coinDiscountEvent.selectedMovieIds is list && data.coinDiscountEvent.selectedMovieIds.size() <= 100
+        && (data.coinDiscountEvent.selectedMovieIds.size() == 0 || data.coinDiscountEvent.selectedMovieIds[0] is string)
+        && data.coinDiscountEvent.autoRandomEnabled is bool
+        && data.coinDiscountEvent.randomPickCount is number && data.coinDiscountEvent.randomPickCount >= 1 && data.coinDiscountEvent.randomPickCount <= 50
+        && data.coinDiscountEvent.randomSeed is number && data.coinDiscountEvent.randomSeed >= 1 && data.coinDiscountEvent.randomSeed <= 999999999
+        && data.coinDiscountEvent.discountMode in ['recommended_auto', 'custom_percent', 'custom_fixed']
+        && data.coinDiscountEvent.discountPercent is number && data.coinDiscountEvent.discountPercent >= 1 && data.coinDiscountEvent.discountPercent <= 90
+        && data.coinDiscountEvent.discountFixedCoins is number && data.coinDiscountEvent.discountFixedCoins >= 1 && data.coinDiscountEvent.discountFixedCoins <= 100000
+        && data.coinDiscountEvent.recommendedMinPercent is number && data.coinDiscountEvent.recommendedMinPercent >= 5 && data.coinDiscountEvent.recommendedMinPercent <= 80
+        && data.coinDiscountEvent.recommendedMaxPercent is number && data.coinDiscountEvent.recommendedMaxPercent >= 5 && data.coinDiscountEvent.recommendedMaxPercent <= 90
+      );
+    }
+
     // ==================== VALIDATION BLUEPRINTS ====================
     function isValidChannelSettings(data) {
       return data.keys().hasAll([
@@ -76,7 +111,8 @@ service cloud.firestore {
           'monthlyVipPrice', 'monthlyVipCurrency', 'monthlyVipDurationDays',
           'paymentQrUrl', 'paymentAccountName', 'paymentInstructions',
           'safeModeEnabled', 'safeModeAutoThreshold', 'cacheTtlMinutes',
-          'backupFrequency', 'updatedAt'
+          'backupFrequency', 'referralEnabled', 'referralRewardCoins',
+          'referralWelcomeCoins', 'coinLabel', 'coinDiscountEvent', 'updatedAt'
         ])
         && isValidString(data.channelName, 1, 120)
         && isValidString(data.channelHandle, 1, 80)
@@ -100,6 +136,11 @@ service cloud.firestore {
         && data.safeModeAutoThreshold is number && data.safeModeAutoThreshold >= 50 && data.safeModeAutoThreshold <= 99
         && isOptionalNumber(data, 'cacheTtlMinutes', 1, 1440)
         && data.backupFrequency in ['daily', 'every_3_days', 'weekly']
+        && isOptionalBool(data, 'referralEnabled')
+        && isOptionalNumber(data, 'referralRewardCoins', 0, 100000)
+        && isOptionalNumber(data, 'referralWelcomeCoins', 0, 100000)
+        && isOptionalString(data, 'coinLabel', 40)
+        && isOptionalCoinDiscountEvent(data)
         && data.updatedAt is timestamp;
     }
 
@@ -109,7 +150,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'title', 'khmerTitle', 'description', 'thumbnail', 'type', 'category',
-          'tags', 'year', 'quality', 'isVipOnly', 'isPinned',
+          'tags', 'year', 'quality', 'isVipOnly', 'coinPrice', 'isPinned',
           'primaryUrl', 'backupUrl', 'provider', 'episodes', 'views',
           'createdAt', 'updatedAt'
         ])
@@ -123,6 +164,7 @@ service cloud.firestore {
         && isOptionalNumber(data, 'year', 1900, 2100)
         && isOptionalString(data, 'quality', 30)
         && data.isVipOnly is bool
+        && isOptionalNumber(data, 'coinPrice', 0, 1000000)
         && data.isPinned is bool
         && isOptionalString(data, 'primaryUrl', 1000)
         && isOptionalString(data, 'backupUrl', 1000)
@@ -280,6 +322,73 @@ service cloud.firestore {
         && data.keys().hasOnly(['uid', 'role', 'createdAt'])
         && isValidId(data.uid)
         && data.role == 'admin'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWalletCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 40 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function configuredReferralReward() {
+      return exists(/databases/$(database)/documents/settings/channel)
+        && ('referralRewardCoins' in get(/databases/$(database)/documents/settings/channel).data)
+        ? get(/databases/$(database)/documents/settings/channel).data.referralRewardCoins
+        : 10;
+    }
+
+    function configuredWelcomeCoins() {
+      return exists(/databases/$(database)/documents/settings/channel)
+        && ('referralWelcomeCoins' in get(/databases/$(database)/documents/settings/channel).data)
+        ? get(/databases/$(database)/documents/settings/channel).data.referralWelcomeCoins
+        : 0;
+    }
+
+    function isReferralSystemEnabled() {
+      return !exists(/databases/$(database)/documents/settings/channel)
+        || !('referralEnabled' in get(/databases/$(database)/documents/settings/channel).data)
+        || get(/databases/$(database)/documents/settings/channel).data.referralEnabled == true;
+    }
+
+    function isValidWallet(data) {
+      return data.keys().hasAll([
+          'walletCode', 'deviceId', 'balance', 'totalEarned', 'totalSpent',
+          'referralCount', 'unlockedItems', 'recentTransactions', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'walletCode', 'deviceId', 'balance', 'totalEarned', 'totalSpent',
+          'referralCount', 'referredByCode', 'unlockedItems', 'recentTransactions',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidWalletCode(data.walletCode)
+        && isValidId(data.deviceId)
+        && data.balance is number && data.balance >= 0 && data.balance <= 100000000
+        && data.totalEarned is number && data.totalEarned >= 0 && data.totalEarned <= 100000000
+        && data.totalSpent is number && data.totalSpent >= 0 && data.totalSpent <= 100000000
+        && data.referralCount is number && data.referralCount >= 0 && data.referralCount <= 10000000
+        && isOptionalString(data, 'referredByCode', 40)
+        && data.unlockedItems is list && data.unlockedItems.size() <= 500
+        && (data.unlockedItems.size() == 0 || data.unlockedItems[0] is string)
+        && data.recentTransactions is list && data.recentTransactions.size() <= 50
+        && (data.recentTransactions.size() == 0 || data.recentTransactions[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReferralRecord(data) {
+      return data.keys().hasAll([
+          'referredDeviceId', 'referredWalletCode', 'referrerWalletCode',
+          'rewardCoins', 'welcomeCoins', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'referredDeviceId', 'referredWalletCode', 'referrerWalletCode',
+          'rewardCoins', 'welcomeCoins', 'createdAt'
+        ])
+        && isValidId(data.referredDeviceId)
+        && isValidWalletCode(data.referredWalletCode)
+        && isValidWalletCode(data.referrerWalletCode)
+        && data.referredWalletCode != data.referrerWalletCode
+        && data.rewardCoins is number && data.rewardCoins >= 0 && data.rewardCoins <= 100000
+        && data.welcomeCoins is number && data.welcomeCoins >= 0 && data.welcomeCoins <= 100000
         && data.createdAt is timestamp;
     }
 
@@ -457,6 +566,71 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    match /wallets/{walletCode} {
+      allow get: if isValidWalletCode(walletCode);
+      allow list: if isAdmin();
+      allow create: if isValidWalletCode(walletCode)
+        && isValidWallet(incoming())
+        && incoming().walletCode == walletCode
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            incoming().totalSpent == 0
+            && incoming().referralCount == 0
+            && incoming().unlockedItems.size() == 0
+            && incoming().balance == incoming().totalEarned
+            && (
+              incoming().balance == 0 || (
+                isReferralSystemEnabled()
+                && ('referredByCode' in incoming())
+                && isValidWalletCode(incoming().referredByCode)
+                && incoming().referredByCode != walletCode
+                && incoming().balance == configuredWelcomeCoins()
+              )
+            )
+          )
+        );
+      allow update: if isValidWalletCode(walletCode)
+        && isValidWallet(incoming())
+        && incoming().walletCode == existing().walletCode
+        && incoming().deviceId == existing().deviceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            // Visitor unlocking a coin-locked movie or episode
+            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalSpent', 'unlockedItems', 'recentTransactions', 'updatedAt'])
+            && incoming().balance < existing().balance
+            && incoming().balance >= 0
+            && incoming().totalSpent == existing().totalSpent + (existing().balance - incoming().balance)
+            && incoming().unlockedItems.size() == existing().unlockedItems.size() + 1
+          ) || (
+            // One-time friend referral reward credited to inviter's wallet
+            isReferralSystemEnabled()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalEarned', 'referralCount', 'recentTransactions', 'updatedAt'])
+            && incoming().referralCount == existing().referralCount + 1
+            && incoming().balance == existing().balance + configuredReferralReward()
+            && incoming().totalEarned == existing().totalEarned + configuredReferralReward()
+          )
+        );
+      allow delete: if isValidWalletCode(walletCode) && isAdmin();
+    }
+
+    match /referrals/{referredDeviceId} {
+      allow get: if isValidId(referredDeviceId);
+      allow list: if isAdmin();
+      allow create: if isValidId(referredDeviceId)
+        && isReferralSystemEnabled()
+        && isValidReferralRecord(incoming())
+        && incoming().referredDeviceId == referredDeviceId
+        && incoming().rewardCoins == configuredReferralReward()
+        && incoming().welcomeCoins == configuredWelcomeCoins()
+        && exists(/databases/$(database)/documents/wallets/$(incoming().referrerWalletCode))
+        && incoming().createdAt == request.time;
+      allow update, delete: if isValidId(referredDeviceId) && isAdmin();
     }
   }
 }

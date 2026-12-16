@@ -16,6 +16,25 @@ export const ASSET_IMAGES = {
   sponsorAudio: '/src/assets/images/sponsor_banner_cinema_1797343439025.jpg',
 } as const;
 
+export const DEFAULT_COIN_DISCOUNT_EVENT = {
+  enabled: false,
+  title: 'Event បញ្ចុះតម្លៃកាក់មាសប្រចាំខែ',
+  startDateIso: '',
+  durationHours: 72,
+  recurrence: 'monthly_auto' as const,
+  cooldownHours: 24,
+  targetMode: 'all_coin_movies' as const,
+  selectedMovieIds: [] as string[],
+  autoRandomEnabled: true,
+  randomPickCount: 3,
+  randomSeed: 202612,
+  discountMode: 'recommended_auto' as const,
+  discountPercent: 30,
+  discountFixedCoins: 5,
+  recommendedMinPercent: 20,
+  recommendedMaxPercent: 50,
+};
+
 export const DEFAULT_CHANNEL_SETTINGS: ChannelSettings = {
   channelName: 'Movie Play Drama HD',
   channelHandle: '@movieplaydramahd',
@@ -41,6 +60,11 @@ export const DEFAULT_CHANNEL_SETTINGS: ChannelSettings = {
   safeModeAutoThreshold: 85,
   cacheTtlMinutes: 20,
   backupFrequency: 'daily',
+  referralEnabled: true,
+  referralRewardCoins: 10,
+  referralWelcomeCoins: 0,
+  coinLabel: 'កាក់មាស',
+  coinDiscountEvent: DEFAULT_COIN_DISCOUNT_EVENT,
 };
 
 export const STARTER_MOVIES: Array<Omit<Movie, 'createdAt' | 'updatedAt'>> = [

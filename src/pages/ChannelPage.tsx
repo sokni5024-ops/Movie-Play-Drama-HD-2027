@@ -1,30 +1,50 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Bell,
+  Check,
   CheckCircle2,
+  Clock,
+  Coins,
+  Copy,
   Crown,
   Film,
+  Flame,
   HelpCircle,
+  History,
   KeyRound,
   Lock,
   Moon,
   Pin,
   Search,
+  Share2,
   ShieldCheck,
   Sun,
+  UserPlus,
   X,
 } from 'lucide-react';
+import {
+  computeDiscountedCoinPrice,
+  evaluateCoinDiscountEvent,
+  formatEventCountdown,
+  formatEventDateTime,
+} from '../lib/coinDiscountEngine';
+import { auth } from '../lib/firebase';
 import {
   formatRemainingCountdown,
   getLastSeenAnnouncementMs,
   getOrCreateDeviceId,
+  getOrCreateWalletCode,
   getPendingVipRequestId,
   getStoredVipSession,
+  hasLocalReferralBeenProcessed,
+  markLocalReferralProcessed,
   savePendingVipRequestId,
   saveStoredVipSession,
   setLastSeenAnnouncementMs,
 } from '../lib/deviceVip';
 import {
+  ensureUserWalletAndClaimReferral,
   incrementAdClicks,
   incrementMovieViews,
   incrementPromoClicks,
@@ -37,7 +57,9 @@ import {
   subscribeOwnVipRequest,
   subscribePromoVideos,
   subscribeSponsors,
+  subscribeUserWallet,
   timestampToMs,
+  unlockVideoWithCoins,
 } from '../lib/firestoreService';
 import { sanitizeExternalUrl, sanitizeImageSrc } from '../lib/imageUtils';
 import { isEffectiveSafeMode } from '../lib/quotaGuard';
@@ -48,10 +70,13 @@ import {
   PromoVideoCard,
   SponsorBannerCard,
 } from '../components/AdCreativeSlot';
+import { CoinUnlockModal } from '../components/CoinUnlockModal';
+import { CoinWalletModal, type WalletModalTab } from '../components/CoinWalletModal';
 import { MoviePostCard } from '../components/MoviePostCard';
 import { NotificationDrawer } from '../components/NotificationDrawer';
 import { PreLinkAdModal } from '../components/PreLinkAdModal';
 import { SmartImage } from '../components/SmartImage';
+import { SocialInviteShareBar } from '../components/SocialInviteShareBar';
 import { VipModal } from '../components/VipModal';
 import type {
   AdItem,
@@ -61,6 +86,7 @@ import type {
   Movie,
   PromoVideoItem,
   SponsorItem,
+  UserWallet,
   VipRequestItem,
   WatchTarget,
 } from '../types/models';
@@ -73,7 +99,21 @@ interface ChannelPageProps {
 
 export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, onOpenAdmin }) => {
   const [deviceId] = useState(() => getOrCreateDeviceId());
+  const [walletCode, setWalletCode] = useState(() => getOrCreateWalletCode());
+  const [wallet, setWallet] = useState<UserWallet | null>(null);
+  const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [walletModalTab, setWalletModalTab] = useState<WalletModalTab>('invite');
+  const [coinUnlockTarget, setCoinUnlockTarget] = useState<WatchTarget | null>(null);
+  const [referralToast, setReferralToast] = useState<string | null>(null);
+  const [quickShareOpen, setQuickShareOpen] = useState(false);
+  const [copiedQuickLink, setCopiedQuickLink] = useState(false);
+  const walletInitDoneRef = useRef(false);
+
+  // Track if current browser is already signed in as Admin (regular viewers never see Admin UI)
+  const [adminUser, setAdminUser] = useState<User | null>(null);
+
   const [settings, setSettings] = useState<ChannelSettings>(DEFAULT_CHANNEL_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [movies, setMovies] = useState<Movie[]>([]);
   const [ads, setAds] = useState<AdItem[]>([]);
   const [sponsors, setSponsors] = useState<SponsorItem[]>([]);
@@ -83,7 +123,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
-  const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'series' | 'vip'>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'series' | 'vip' | 'coins' | 'event_sale'>('all');
 
   const [vipSession, setVipSession] = useState<LocalVipSession | null>(() => getStoredVipSession());
   const [pendingRequestId, setPendingRequestId] = useState<string | null>(() => getPendingVipRequestId());
@@ -105,22 +145,43 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const effectiveSafeMode = isEffectiveSafeMode(settings);
   const cacheTtl = settings.cacheTtlMinutes || 20;
   const isVip = Boolean(vipSession && vipSession.expiresAtMs > nowMs);
+  const coinLabel = settings.coinLabel || 'កាក់មាស';
+  const rewardCoins = Math.max(0, Number(settings.referralRewardCoins ?? 10) || 0);
+  const referralEnabled = settings.referralEnabled !== false;
 
-  // Live 1s clock for VIP countdown when active
+  const unlockedKeys = useMemo(
+    () => new Set<string>(wallet?.unlockedItems || []),
+    [wallet?.unlockedItems]
+  );
+
+  // Detect already-authenticated Admin session so ONLY verified admin sees quick console button
   useEffect(() => {
-    if (!vipSession) return;
+    return onAuthStateChanged(auth, (u) => {
+      setAdminUser(u);
+    });
+  }, []);
+
+  const resolvedCoinEvent = useMemo(
+    () => evaluateCoinDiscountEvent(settings.coinDiscountEvent, movies, nowMs, coinLabel),
+    [settings.coinDiscountEvent, movies, nowMs, coinLabel]
+  );
+
+  // Live 1s clock for VIP countdown OR active/upcoming Gold Coin Discount Event
+  useEffect(() => {
+    const needClock = Boolean(vipSession || settings.coinDiscountEvent?.enabled);
+    if (!needClock) return;
     const id = window.setInterval(() => {
       const t = Date.now();
       setNowMs(t);
-      if (vipSession.expiresAtMs <= t) {
+      if (vipSession && vipSession.expiresAtMs <= t) {
         saveStoredVipSession(null);
         setVipSession(null);
       }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [vipSession]);
+  }, [vipSession, settings.coinDiscountEvent?.enabled]);
 
-  // Verify stored VIP session once on load against Firestore (handles revocations cleanly)
+  // Verify stored VIP session once on load against Firestore
   useEffect(() => {
     const stored = getStoredVipSession();
     if (!stored) return;
@@ -155,13 +216,64 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     const unsub = subscribeChannelSettings(
       false,
       cacheTtl,
-      (next) => setSettings(next),
-      (err) => console.error('Settings sync error:', err)
+      (next) => {
+        setSettings(next);
+        setSettingsLoaded(true);
+      },
+      (err) => {
+        console.error('Settings sync error:', err);
+        setSettingsLoaded(true);
+      }
     );
     return unsub;
   }, [cacheTtl]);
 
-  // Subscribe to public catalog collections (respecting Quota Safe Mode cache)
+  // Initialize Viewer Gold Coin Wallet & process one-time ?ref=CODE friend invite link
+  useEffect(() => {
+    if (!settingsLoaded || walletInitDoneRef.current) return;
+    walletInitDoneRef.current = true;
+
+    const params = new URLSearchParams(window.location.search);
+    const refParam = params.get('ref')?.trim().toUpperCase() || null;
+    const shouldTryRef = Boolean(refParam && !hasLocalReferralBeenProcessed());
+
+    void ensureUserWalletAndClaimReferral({
+      walletCode,
+      deviceId,
+      referrerCode: shouldTryRef ? refParam : null,
+      settings,
+    })
+      .then((res) => {
+        if (res.wallet) setWallet(res.wallet);
+        if (shouldTryRef) {
+          markLocalReferralProcessed();
+          // Strip ?ref= from URL cleanly without reload
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.delete('ref');
+          window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+          if (res.referralAwarded) {
+            setReferralToast(
+              res.welcomeCoins > 0
+                ? `ស្វាគមន៍! អ្នកទទួលបាន +${res.welcomeCoins} ${settings.coinLabel || 'កាក់មាស'} ហើយមិត្តភក្តិរបស់អ្នកក៏ទទួលបានកាក់មាសផងដែរ!`
+                : 'ស្វាគមន៍មកកាន់ឆានែល! មិត្តភក្តិដែលណែនាំអ្នកបានទទួលកាក់មាសរួចរាល់ហើយ។'
+            );
+          }
+        }
+      })
+      .catch((err) => {
+        console.error('Wallet init error:', err);
+      });
+  }, [settingsLoaded, walletCode, deviceId, settings]);
+
+  // Real-time listener on user's own Gold Coin wallet (1 single doc read)
+  useEffect(() => {
+    const unsub = subscribeUserWallet(walletCode, (nextWallet) => {
+      if (nextWallet) setWallet(nextWallet);
+    });
+    return unsub;
+  }, [walletCode]);
+
+  // Subscribe to public catalog collections
   useEffect(() => {
     let mounted = true;
     const unsubMovies = subscribeMovies(
@@ -224,7 +336,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     return unsub;
   }, [pendingRequestId]);
 
-  // Dwell-gated Popup Ad (never fires on arrival; waits >= 14s and only for Free users)
+  // Dwell-gated Popup Ad (Free users only)
   const popupAd = useMemo(
     () =>
       ads.find(
@@ -263,6 +375,19 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
       if (typeFilter === 'movie' && m.type !== 'movie') return false;
       if (typeFilter === 'series' && m.type !== 'series') return false;
       if (typeFilter === 'vip' && !m.isVipOnly) return false;
+      if (
+        typeFilter === 'coins' &&
+        (m.coinPrice || 0) <= 0 &&
+        !(m.episodes || []).some((ep) => (ep.coinPrice || 0) > 0)
+      ) {
+        return false;
+      }
+      if (
+        typeFilter === 'event_sale' &&
+        !(resolvedCoinEvent.status === 'active' && resolvedCoinEvent.discountedMovieIds.has(m.id))
+      ) {
+        return false;
+      }
       if (!q) return true;
       const haystack = [
         m.title,
@@ -276,7 +401,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [movies, searchQuery, selectedCategory, typeFilter]);
+  }, [movies, searchQuery, selectedCategory, typeFilter, resolvedCoinEvent]);
 
   const activeTopBanners = useMemo(
     () =>
@@ -317,6 +442,11 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     [announcements, lastSeenAnnMs]
   );
 
+  const openWalletModal = (nextTab: WalletModalTab) => {
+    setWalletModalTab(nextTab);
+    setWalletModalOpen(true);
+  };
+
   const handleOpenNotifications = () => {
     setNotifOpen(true);
     const newestMs = announcements.reduce((max, a) => Math.max(max, timestampToMs(a.createdAt)), Date.now());
@@ -343,6 +473,26 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
     // Free User -> Open Pre-Link Ad / Sponsor / Promotion Screen first
     setPreLinkTarget(target);
+  };
+
+  const handleConfirmCoinUnlock = async (target: WatchTarget) => {
+    if (!wallet) {
+      throw new Error('Wallet is still loading. Please try again in a moment.');
+    }
+    const unlockKey = target.unlockKey || `movie:${target.movieId}`;
+    const baseLabel = target.episodeTitle
+      ? `${target.movieTitle} · ${target.episodeTitle}`
+      : target.movieTitle;
+    const label = target.discountLabel ? `${baseLabel} (Event ${target.discountLabel})` : baseLabel;
+    const updated = await unlockVideoWithCoins({
+      wallet,
+      unlockKey,
+      title: label,
+      coinPrice: Math.max(1, Number(target.coinPrice) || 1),
+    });
+    setWallet(updated);
+    setCoinUnlockTarget(null);
+    handleTriggerWatch(target);
   };
 
   const handleQuickRestore = async (e: React.FormEvent) => {
@@ -381,9 +531,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
   return (
     <div className="min-h-screen bg-[#EEF2F6] dark:bg-[#0E1621] text-slate-900 dark:text-slate-100 transition-colors">
-      {/* Compact Sticky Telegram Channel Header (<= 60px, obeys 15% mobile sticky cap) */}
+      {/* Compact Sticky Telegram Channel Header (Viewer-Only Controls; Admin button only if already signed in as Admin) */}
       <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 dark:bg-[#17212B]/95 backdrop-blur-md border-b border-slate-200 dark:border-white/10">
-        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-3 sm:gap-6">
+        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2.5 sm:gap-5">
           {/* Zone 1: Channel Identity */}
           <div className="flex items-center gap-2.5 min-w-0 shrink-0">
             <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full overflow-hidden border border-slate-200 dark:border-white/15 shrink-0 bg-slate-900">
@@ -418,17 +568,27 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             />
           </div>
 
-          {/* Zone 3: Functional Actions (Notification Bell, Theme Toggle, VIP Pass CTA) */}
+          {/* Zone 3: Viewer Actions (Gold Coin Wallet, Notification Bell, Theme Toggle, VIP Pass) */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openWalletModal('report')}
+              title={`Gold Coin Wallet & Usage Report (${coinLabel})`}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-mono font-bold whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Coins className="w-4 h-4 shrink-0 text-amber-500" />
+              <span>{(wallet?.balance || 0).toLocaleString()}</span>
+            </button>
+
             <button
               type="button"
               onClick={handleOpenNotifications}
               aria-label="Channel notifications"
-              className="relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
+              className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
             >
               <Bell className="w-5 h-5" />
               {unreadAnnouncementCount > 0 && (
-                <span className="absolute top-2 right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold font-mono flex items-center justify-center">
+                <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold font-mono flex items-center justify-center">
                   {unreadAnnouncementCount > 9 ? '9+' : unreadAnnouncementCount}
                 </span>
               )}
@@ -438,7 +598,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               type="button"
               onClick={onToggleTheme}
               aria-label="Toggle dark or light mode"
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
             >
               {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             </button>
@@ -453,25 +613,27 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               }`}
             >
               <Crown className="w-4 h-4 shrink-0" />
-              <span>{isVip ? 'VIP Active' : 'Get VIP'}</span>
+              <span className="hidden xs:inline sm:inline">{isVip ? 'VIP Active' : 'Get VIP'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              aria-label="Open Admin Manager"
-              title="Open Admin Manager"
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-100 dark:bg-[#0E1621] hover:bg-slate-200 dark:hover:bg-white/10 text-slate-700 dark:text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Lock className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">Admin</span>
-            </button>
+            {/* Only displayed when the current browser is already authenticated as Admin */}
+            {adminUser && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                title="Open Admin Manager"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Admin</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
 
       {/* Main Desktop 2-Column / Mobile 1-Column Telegram Channel Workspace */}
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 flex flex-col lg:flex-row items-start gap-6 pb-24">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 flex flex-col lg:flex-row items-start gap-6 pb-28">
         {/* Left Telegram Channel Info & Filters Sidebar (Desktop) */}
         <aside className="hidden lg:block w-80 shrink-0 sticky top-22 space-y-4">
           {/* Channel Info Card */}
@@ -563,6 +725,42 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             </div>
           </div>
 
+          {/* Gold Coin Wallet & Invite Friends Sidebar Card */}
+          <div className="rounded-2xl border border-amber-500/30 bg-white dark:bg-[#17212B] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                <Coins className="w-4 h-4 text-amber-500" />
+                <span>កាបូបកាក់មាស (Gold Wallet)</span>
+              </div>
+              <span className="font-mono font-bold text-sm text-amber-600 dark:text-amber-400">
+                {(wallet?.balance || 0).toLocaleString()} {coinLabel}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              {referralEnabled
+                ? `ណែនាំមិត្តភក្តិ ១ នាក់ ទទួលបាន +${rewardCoins} ${coinLabel} ដើម្បីដោះសោរឿងជាប់កាក់មាស!`
+                : 'ប្រើកាក់មាសដើម្បីដោះសោរឿងជាប់កាក់មាស និងពិនិត្យរបាយការណ៍ប្រើប្រាស់។'}
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => openWalletModal('invite')}
+                className="py-2 px-2.5 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Invite Friends
+              </button>
+              <button
+                type="button"
+                onClick={() => openWalletModal('report')}
+                className="py-2 px-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] hover:bg-slate-100 dark:hover:bg-white/5 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <History className="w-3.5 h-3.5" />
+                របាយការណ៍
+              </button>
+            </div>
+          </div>
+
           {/* Categories Sidebar List */}
           <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-4 space-y-2.5">
             <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
@@ -613,23 +811,29 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               )}
             </div>
           )}
-
-          {/* Always-Accessible Admin Manager Shortcut */}
-          <button
-            type="button"
-            onClick={onOpenAdmin}
-            className="w-full rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] hover:border-[#2AABEE]/50 px-4 py-3 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
-          >
-            <span className="inline-flex items-center gap-2">
-              <Lock className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE]" />
-              <span>Admin Manager</span>
-            </span>
-            <span className="text-slate-400">Open →</span>
-          </button>
         </aside>
 
         {/* Main Vertical Telegram Channel Feed */}
         <main className="flex-1 min-w-0 w-full max-w-3xl mx-auto lg:mx-0 space-y-4">
+          {/* Referral Reward Toast */}
+          {referralToast && (
+            <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <Coins className="w-5 h-5 text-amber-500 shrink-0" />
+                <div className="text-xs sm:text-sm text-amber-900 dark:text-amber-200">
+                  {referralToast}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReferralToast(null)}
+                className="text-amber-700 dark:text-amber-300 p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {/* Auto-Unlocked VIP Toast Banner */}
           {justUnlockedVipCode && (
             <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-4 flex items-center justify-between gap-3">
@@ -679,7 +883,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             />
           </div>
 
-          {/* Pinned Post Bar (Authentic Telegram Channel Pattern) */}
+          {/* Pinned Post Bar */}
           {pinnedMovies.length > 0 && (
             <button
               type="button"
@@ -705,25 +909,132 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             </button>
           )}
 
-          {/* Interactive Filter Controls (Type Tabs + Mobile Category Row) */}
+          {/* Live OR Upcoming Gold Coin Discount Event Banner */}
+          {resolvedCoinEvent.status === 'active' && (
+            <section className="rounded-2xl border border-rose-500/40 bg-gradient-to-br from-rose-500/12 via-amber-500/10 to-white dark:to-[#17212B] p-4 sm:p-5 space-y-3.5 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500 text-white text-[11px] font-bold uppercase tracking-wide">
+                      <Flame className="w-3 h-3" />
+                      EVENT SALE {resolvedCoinEvent.discountBadgeText}
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      វដ្ត #{resolvedCoinEvent.roundNumber} · {resolvedCoinEvent.monthYearLabel}
+                    </span>
+                  </div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                    {resolvedCoinEvent.config.title || 'Event បញ្ចុះតម្លៃកាក់មាសពិសេស'}
+                  </h2>
+                </div>
+
+                <div className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/90 dark:bg-[#0E1621]/90 border border-rose-500/30 self-start sm:self-auto shrink-0">
+                  <Clock className="w-4 h-4 text-rose-500 shrink-0" />
+                  <div className="leading-tight">
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      ផុតកំណត់ក្នុង (Ends in)
+                    </div>
+                    <div className="text-xs sm:text-sm font-mono font-bold tabular-nums text-rose-600 dark:text-rose-400">
+                      {formatEventCountdown(resolvedCoinEvent.cycleEndMs, nowMs)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Featured Discounted Movies Quick Strip */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                {resolvedCoinEvent.discountedMovies.map((m) => {
+                  const baseC = Number(m.coinPrice) || 0;
+                  const epMin = (m.episodes || [])
+                    .map((e) => Number(e.coinPrice) || 0)
+                    .filter((v) => v > 0)
+                    .sort((a, b) => a - b)[0];
+                  const refPrice = baseC > 0 ? baseC : epMin || 0;
+                  const pr = computeDiscountedCoinPrice(refPrice, resolvedCoinEvent, m.id);
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => scrollToMovie(m.id)}
+                      className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-white/95 dark:bg-[#0E1621]/90 border border-slate-200 dark:border-white/10 hover:border-rose-500/60 transition-colors shrink-0 text-left max-w-[230px]"
+                    >
+                      <div className="w-11 h-8 rounded-lg overflow-hidden bg-slate-200 dark:bg-white/5 shrink-0">
+                        <SmartImage
+                          src={m.thumbnail}
+                          alt={m.title}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {m.khmerTitle || m.title}
+                        </div>
+                        {pr.hasDiscount && (
+                          <div className="text-[11px] font-mono flex items-center gap-1">
+                            <span className="line-through text-slate-400">{pr.originalPrice}</span>
+                            <span className="font-bold text-rose-600 dark:text-rose-400">
+                              {pr.finalPrice} {coinLabel}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {resolvedCoinEvent.status === 'upcoming' && (
+            <div className="rounded-2xl border border-[#2AABEE]/35 bg-[#2AABEE]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-slate-800 dark:text-slate-100">
+                <Flame className="w-4 h-4 text-rose-500 shrink-0" />
+                <span>
+                  <strong>{resolvedCoinEvent.config.title || 'Event បញ្ចុះតម្លៃកាក់មាស'}</strong>{' '}
+                  (វដ្ត #{resolvedCoinEvent.roundNumber} · {resolvedCoinEvent.monthYearLabel} ·{' '}
+                  <span className="font-mono font-bold text-rose-600 dark:text-rose-400">
+                    {resolvedCoinEvent.discountBadgeText}
+                  </span>
+                  ) នឹងចាប់ផ្តើមនៅ{' '}
+                  <strong className="font-mono">{formatEventDateTime(resolvedCoinEvent.cycleStartMs)}</strong>
+                </span>
+              </div>
+              <span className="font-mono font-bold text-[#0088CC] dark:text-[#2AABEE]">
+                {formatEventCountdown(resolvedCoinEvent.cycleStartMs, nowMs)}
+              </span>
+            </div>
+          )}
+
+          {/* Interactive Filter Controls */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10">
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10 overflow-x-auto max-w-full">
                 {(
                   [
                     { id: 'all', label: 'All Feed' },
                     { id: 'movie', label: 'Movies' },
                     { id: 'series', label: 'Series' },
+                    ...(resolvedCoinEvent.status === 'active'
+                      ? [{ id: 'event_sale' as const, label: `Event ${resolvedCoinEvent.discountBadgeText}` }]
+                      : []),
+                    { id: 'coins', label: coinLabel },
                     { id: 'vip', label: 'VIP Only' },
-                  ] as const
+                  ] as Array<{
+                    id: 'all' | 'movie' | 'series' | 'vip' | 'coins' | 'event_sale';
+                    label: string;
+                  }>
                 ).map((tab) => (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => setTypeFilter(tab.id)}
-                    className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
                       typeFilter === tab.id
-                        ? 'bg-[#0088CC] text-white'
+                        ? tab.id === 'event_sale'
+                          ? 'bg-rose-500 text-white'
+                          : 'bg-[#0088CC] text-white'
+                        : tab.id === 'event_sale'
+                        ? 'text-rose-600 dark:text-rose-400 hover:bg-rose-500/10'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
@@ -796,16 +1107,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   ? 'New movies and series posted by the channel admin will appear here immediately in real time.'
                   : 'Try clearing your search filter or switching back to All Categories.'}
               </p>
-              {movies.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={onOpenAdmin}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-semibold transition-colors"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  Open Admin Manager
-                </button>
-              ) : (
+              {movies.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -843,8 +1145,12 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                     <MoviePostCard
                       movie={movie}
                       isVip={isVip}
+                      unlockedKeys={unlockedKeys}
+                      coinLabel={coinLabel}
+                      coinDiscountEvent={resolvedCoinEvent}
                       onTriggerWatch={handleTriggerWatch}
                       onRequestVip={() => setVipModalOpen(true)}
+                      onRequestCoinUnlock={(t) => setCoinUnlockTarget(t)}
                     />
                     {matchingInFeedAd && (
                       <AdBannerCard
@@ -871,8 +1177,8 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             </div>
           )}
 
-          {/* Quiet Footer */}
-          <footer className="pt-6 pb-4 text-center text-xs text-slate-500 dark:text-slate-400 space-y-1.5">
+          {/* Quiet Footer (Discreet Admin route entry only; regular viewers cannot access without Admin Google Auth) */}
+          <footer className="pt-6 pb-8 text-center text-xs text-slate-500 dark:text-slate-400 space-y-1.5">
             <div>
               {settings.channelName} · {settings.channelHandle}
             </div>
@@ -884,19 +1190,19 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               <button
                 type="button"
                 onClick={onOpenAdmin}
-                className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-[#0088CC] dark:hover:text-[#2AABEE] transition-colors"
+                className="inline-flex items-center gap-1 text-slate-400/80 dark:text-slate-500 hover:text-[#0088CC] dark:hover:text-[#2AABEE] transition-colors"
               >
                 <Lock className="w-3 h-3" />
-                Admin Manager
+                Admin
               </button>
             </div>
           </footer>
         </main>
       </div>
 
-      {/* Compact Sticky Bottom Ad (Free Users Only, Dismissible, Obeys 15% Cap) */}
+      {/* Compact Sticky Bottom Ad (Free Users Only, Dismissible, positioned cleanly above Bottom Invite Bar) */}
       {!isVip && stickyBottomAd && !dismissedStickyAd && (
-        <div className="fixed bottom-0 left-0 right-0 z-30 p-2 bg-white/95 dark:bg-[#17212B]/95 backdrop-blur border-t border-slate-200 dark:border-white/10">
+        <div className="fixed bottom-16 left-0 right-0 z-20 px-2 py-1.5 bg-white/95 dark:bg-[#17212B]/95 backdrop-blur border-t border-slate-200 dark:border-white/10">
           <div className="max-w-3xl mx-auto flex items-center gap-2">
             <div className="flex-1 min-w-0">
               <AdBannerCard
@@ -918,7 +1224,133 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         </div>
       )}
 
-      {/* Dwell-Gated Popup Ad (Free Users Only, >= 14s dwell) */}
+      {/* Quick Bottom Share Sheet (Facebook / Telegram / WhatsApp / X / Copy Link) */}
+      {quickShareOpen && (
+        <div
+          className="fixed inset-x-0 bottom-16 z-30 px-3 pb-2"
+          role="dialog"
+          aria-label="Share Invite Friends link"
+        >
+          <div className="max-w-3xl mx-auto rounded-2xl border border-slate-200 dark:border-white/15 bg-white dark:bg-[#17212B] shadow-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Share2 className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE] shrink-0" />
+                  <span className="truncate">
+                    ចែករំលែកតំណ Invite Friends
+                    {referralEnabled && rewardCoins > 0 ? ` (+${rewardCoins} ${coinLabel}/ម្នាក់)` : ''}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono mt-0.5">
+                  {`${typeof window !== 'undefined' ? window.location.origin : ''}/?ref=${walletCode}`}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = `${window.location.origin}/?ref=${walletCode}`;
+                    void navigator.clipboard.writeText(url);
+                    setCopiedQuickLink(true);
+                    setTimeout(() => setCopiedQuickLink(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#0E1621] hover:bg-slate-200 dark:hover:bg-white/10 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  {copiedQuickLink ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedQuickLink ? 'Copied' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickShareOpen(false)}
+                  aria-label="Close share bar"
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <SocialInviteShareBar
+              inviteLink={`${typeof window !== 'undefined' ? window.location.origin : ''}/?ref=${walletCode}`}
+              channelName={settings.channelName}
+              rewardCoins={rewardCoins}
+              coinLabel={coinLabel}
+              welcomeCoins={Math.max(0, Number(settings.referralWelcomeCoins ?? 0) || 0)}
+              compact
+              onAfterClick={() => setQuickShareOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Telegram-Style Bottom Action Bar: Invite Friends (+Gold Coins), Quick Share (FB/TG/WA/X), Gold Wallet & VIP */}
+      <nav
+        aria-label="Viewer bottom navigation"
+        className="fixed bottom-0 left-0 right-0 z-30 h-16 bg-white/95 dark:bg-[#17212B]/95 backdrop-blur-md border-t border-slate-200 dark:border-white/10"
+      >
+        <div className="max-w-3xl mx-auto h-full px-3 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setQuickShareOpen(false);
+              openWalletModal('invite');
+            }}
+            className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap"
+          >
+            <UserPlus className="w-4 h-4 shrink-0" />
+            <span className="truncate">
+              Invite Friends
+              {referralEnabled && rewardCoins > 0 ? ` (+${rewardCoins})` : ''}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setQuickShareOpen((v) => !v)}
+            aria-expanded={quickShareOpen}
+            title="Share to Facebook, Telegram, WhatsApp, X"
+            className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl border text-xs font-bold whitespace-nowrap transition-colors ${
+              quickShareOpen
+                ? 'border-[#0088CC] bg-[#0088CC]/15 text-[#0088CC] dark:text-[#2AABEE]'
+                : 'border-slate-200 dark:border-white/15 bg-slate-100 dark:bg-[#0E1621] hover:bg-slate-200 dark:hover:bg-white/10 text-slate-800 dark:text-slate-100'
+            }`}
+          >
+            <Share2 className="w-4 h-4 shrink-0" />
+            <span>Share</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setQuickShareOpen(false);
+              openWalletModal('report');
+            }}
+            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-xs font-bold whitespace-nowrap transition-colors"
+          >
+            <Coins className="w-4 h-4 text-amber-500 shrink-0" />
+            <span className="font-mono">{(wallet?.balance || 0).toLocaleString()}</span>
+            <span className="hidden sm:inline">· របាយការណ៍</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setQuickShareOpen(false);
+              setVipModalOpen(true);
+            }}
+            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#0E1621] hover:bg-slate-200 dark:hover:bg-white/10 text-slate-800 dark:text-slate-100 text-xs font-semibold whitespace-nowrap transition-colors"
+          >
+            <Crown className="w-4 h-4 text-amber-500 shrink-0" />
+            <span className="hidden sm:inline">{isVip ? 'VIP Active' : 'VIP'}</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Dwell-Gated Popup Ad (Free Users Only) */}
       {!isVip && popupAd && popupAdOpen && !popupAdDismissed && (
         <div
           className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
@@ -968,6 +1400,33 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         onClickAd={(ad) => void incrementAdClicks(ad.id, effectiveSafeMode)}
         onClickSponsor={(sp) => void incrementSponsorClicks(sp.id, effectiveSafeMode)}
         onClickPromo={(pr) => void incrementPromoClicks(pr.id, effectiveSafeMode)}
+      />
+
+      {/* Gold Coin Video Unlock Confirmation Modal */}
+      <CoinUnlockModal
+        target={coinUnlockTarget}
+        wallet={wallet}
+        settings={settings}
+        onClose={() => setCoinUnlockTarget(null)}
+        onConfirmUnlock={handleConfirmCoinUnlock}
+        onOpenInvite={() => openWalletModal('invite')}
+        onOpenVip={() => setVipModalOpen(true)}
+      />
+
+      {/* Gold Coin Wallet, Invite Friends & Usage Report Modal */}
+      <CoinWalletModal
+        isOpen={walletModalOpen}
+        initialTab={walletModalTab}
+        onClose={() => setWalletModalOpen(false)}
+        settings={settings}
+        walletCode={walletCode}
+        wallet={wallet}
+        movies={movies}
+        onWalletCodeChange={(nextCode, restored) => {
+          setWalletCode(nextCode);
+          setWallet(restored);
+        }}
+        onSelectMovieId={scrollToMovie}
       />
 
       {/* Zero-Login VIP & QR Payment Modal */}

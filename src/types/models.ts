@@ -21,6 +21,7 @@ export interface Episode {
   provider: VideoProvider;
   duration?: string;
   isVipOnly: boolean;
+  coinPrice?: number;
 }
 
 export interface Movie {
@@ -35,6 +36,7 @@ export interface Movie {
   year?: number;
   quality?: string;
   isVipOnly: boolean;
+  coinPrice?: number;
   isPinned: boolean;
   primaryUrl?: string;
   backupUrl?: string;
@@ -135,6 +137,29 @@ export interface VipPassItem {
   updatedAt?: Timestamp | number | string;
 }
 
+export type CoinEventRecurrence = 'monthly_auto' | 'weekly_auto' | 'interval_auto' | 'once';
+export type CoinEventTargetMode = 'all_coin_movies' | 'selected_movies';
+export type CoinEventDiscountMode = 'recommended_auto' | 'custom_percent' | 'custom_fixed';
+
+export interface CoinDiscountEventConfig {
+  enabled: boolean;
+  title: string;
+  startDateIso: string; // e.g. '2026-12-15T18:00'
+  durationHours: number; // 1 .. 744
+  recurrence: CoinEventRecurrence;
+  cooldownHours: number; // 0 .. 8760 (used for interval_auto)
+  targetMode: CoinEventTargetMode;
+  selectedMovieIds: string[];
+  autoRandomEnabled: boolean;
+  randomPickCount: number; // 1 .. 50
+  randomSeed: number; // 1 .. 999999999
+  discountMode: CoinEventDiscountMode;
+  discountPercent: number; // 1 .. 90
+  discountFixedCoins: number; // 1 .. 100000
+  recommendedMinPercent: number; // 5 .. 80
+  recommendedMaxPercent: number; // 5 .. 90
+}
+
 export interface ChannelSettings {
   channelName: string;
   channelHandle: string;
@@ -158,7 +183,53 @@ export interface ChannelSettings {
   safeModeAutoThreshold: number;
   cacheTtlMinutes?: number;
   backupFrequency: BackupFrequency;
+  referralEnabled?: boolean;
+  referralRewardCoins?: number;
+  referralWelcomeCoins?: number;
+  coinLabel?: string;
+  coinDiscountEvent?: CoinDiscountEventConfig;
   updatedAt?: Timestamp | number | string;
+}
+
+export type CoinTransactionType =
+  | 'referral_reward'
+  | 'welcome_bonus'
+  | 'video_unlock'
+  | 'admin_grant'
+  | 'admin_deduct';
+
+export interface CoinTransaction {
+  id: string;
+  type: CoinTransactionType;
+  amount: number; // positive = earned, negative = spent
+  title: string;
+  targetKey?: string;
+  createdAtMs: number;
+}
+
+export interface UserWallet {
+  id: string;
+  walletCode: string;
+  deviceId: string;
+  balance: number;
+  totalEarned: number;
+  totalSpent: number;
+  referralCount: number;
+  referredByCode?: string;
+  unlockedItems: string[]; // e.g. 'movie:<id>' or 'ep:<movieId>:<epId>'
+  recentTransactions: CoinTransaction[];
+  createdAt?: Timestamp | number | string;
+  updatedAt?: Timestamp | number | string;
+}
+
+export interface ReferralRecord {
+  id: string;
+  referredDeviceId: string;
+  referredWalletCode: string;
+  referrerWalletCode: string;
+  rewardCoins: number;
+  welcomeCoins: number;
+  createdAt?: Timestamp | number | string;
 }
 
 export interface QuotaMetricDoc {
@@ -180,12 +251,17 @@ export interface LocalVipSession {
 
 export interface WatchTarget {
   movieId: string;
+  episodeId?: string;
   movieTitle: string;
   episodeTitle?: string;
   primaryUrl: string;
   backupUrl?: string;
   provider: VideoProvider;
   isVipOnly: boolean;
+  coinPrice?: number;
+  originalCoinPrice?: number;
+  discountLabel?: string;
+  unlockKey?: string;
 }
 
 export interface BackupSnapshot {
@@ -203,5 +279,7 @@ export interface BackupSnapshot {
     announcements: Array<Record<string, unknown>>;
     vip_requests: Array<Record<string, unknown>>;
     vip_passes: Array<Record<string, unknown>>;
+    wallets?: Array<Record<string, unknown>>;
+    referrals?: Array<Record<string, unknown>>;
   };
 }

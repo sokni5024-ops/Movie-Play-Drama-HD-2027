@@ -27,6 +27,11 @@
         "safeModeAutoThreshold": { "type": "number" },
         "cacheTtlMinutes": { "type": "number" },
         "backupFrequency": { "type": "string", "enum": ["daily", "every_3_days", "weekly"] },
+        "referralEnabled": { "type": "boolean" },
+        "referralRewardCoins": { "type": "number" },
+        "referralWelcomeCoins": { "type": "number" },
+        "coinLabel": { "type": "string", "maxLength": 40 },
+        "coinDiscountEvent": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -55,6 +60,7 @@
         "year": { "type": "number" },
         "quality": { "type": "string", "maxLength": 30 },
         "isVipOnly": { "type": "boolean" },
+        "coinPrice": { "type": "number" },
         "isPinned": { "type": "boolean" },
         "primaryUrl": { "type": "string", "maxLength": 1000 },
         "backupUrl": { "type": "string", "maxLength": 1000 },
@@ -259,6 +265,57 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "role", "createdAt"]
+    },
+    "UserWallet": {
+      "title": "UserWallet",
+      "description": "Zero-login viewer Gold Coin wallet, unlocked videos list, referral count, and usage report history keyed by walletCode.",
+      "type": "object",
+      "properties": {
+        "walletCode": { "type": "string", "maxLength": 40, "pattern": "^[A-Z0-9\\-]+$" },
+        "deviceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "balance": { "type": "number" },
+        "totalEarned": { "type": "number" },
+        "totalSpent": { "type": "number" },
+        "referralCount": { "type": "number" },
+        "referredByCode": { "type": "string", "maxLength": 40 },
+        "unlockedItems": { "type": "array" },
+        "recentTransactions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "walletCode",
+        "deviceId",
+        "balance",
+        "totalEarned",
+        "totalSpent",
+        "referralCount",
+        "unlockedItems",
+        "recentTransactions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReferralRecord": {
+      "title": "ReferralRecord",
+      "description": "One-time referral claim record keyed by referredDeviceId to prevent duplicate or self-referral abuse.",
+      "type": "object",
+      "properties": {
+        "referredDeviceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referredWalletCode": { "type": "string", "maxLength": 40, "pattern": "^[A-Z0-9\\-]+$" },
+        "referrerWalletCode": { "type": "string", "maxLength": 40, "pattern": "^[A-Z0-9\\-]+$" },
+        "rewardCoins": { "type": "number" },
+        "welcomeCoins": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "referredDeviceId",
+        "referredWalletCode",
+        "referrerWalletCode",
+        "rewardCoins",
+        "welcomeCoins",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -301,6 +358,14 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Additional authorized admin UID records."
+    },
+    "/wallets/{walletCode}": {
+      "schema": { "$ref": "#/entities/UserWallet" },
+      "description": "Zero-login viewer Gold Coin wallets, unlocked movie/episode keys, and recent usage history."
+    },
+    "/referrals/{referredDeviceId}": {
+      "schema": { "$ref": "#/entities/ReferralRecord" },
+      "description": "One-time referral claim records preventing duplicate friend invite rewards."
     }
   }
 }
