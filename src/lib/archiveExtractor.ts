@@ -1,5 +1,10 @@
 import JSZip from 'jszip';
-import { compressImageFileForFirestore, sanitizeExternalUrl, sanitizeImageSrc } from './imageUtils';
+import {
+  compressImageFileForFirestore,
+  extractGoogleDriveFileId,
+  sanitizeExternalUrl,
+  sanitizeImageSrc,
+} from './imageUtils';
 
 export interface ExtractedBulkMedia {
   images: string[]; // Direct URLs or compressed data:image/* strings
@@ -24,6 +29,74 @@ export function extractUrlsFromText(rawText: string): string[] {
     }
   }
   return unique;
+}
+
+function isCloudFolderUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'drive.google.com') {
+      return (
+        /\/folders\/[a-zA-Z0-9_-]{8,}/.test(parsed.pathname) ||
+        parsed.pathname.toLowerCase().includes('/embeddedfolderview')
+      );
+    }
+    if (
+      host.includes('terabox') ||
+      host.includes('4funbox') ||
+      host.includes('mirrobox') ||
+      host.includes('nephobox')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function deriveImageHintFromUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const driveId = extractGoogleDriveFileId(rawUrl);
+    if (driveId) return `Drive Banner ${driveId.slice(0, 6)}`;
+    const seg = parsed.pathname.split('/').filter(Boolean).pop() || parsed.hostname;
+    return decodeURIComponent(seg).slice(0, 60) || 'Banner Image';
+  } catch {
+    return 'Banner Image';
+  }
+}
+
+/**
+ * Splits any pasted image link input (1 link or unlimited lines) into:
+ * - Direct image URLs / Google Drive single-file image URLs (works 100% client-side on any host)
+ * - Cloud folder URLs (Google Drive folders / TeraBox folders requiring folder scanner)
+ */
+export function extractImageLinksAndFoldersFromText(rawText: string): {
+  directImages: string[];
+  directImageNames: string[];
+  folderUrls: string[];
+} {
+  const urls = extractUrlsFromText(rawText);
+  const directImages: string[] = [];
+  const directImageNames: string[] = [];
+  const folderUrls: string[] = [];
+  const seenImages = new Set<string>();
+
+  for (const url of urls) {
+    if (isCloudFolderUrl(url)) {
+      folderUrls.push(url);
+      continue;
+    }
+    const normalized = sanitizeImageSrc(url);
+    if (normalized && !seenImages.has(normalized)) {
+      seenImages.add(normalized);
+      directImages.push(normalized);
+      directImageNames.push(deriveImageHintFromUrl(url));
+    }
+  }
+
+  return { directImages, directImageNames, folderUrls };
 }
 
 export async function compressDataUrlForFirestore(
@@ -124,6 +197,21 @@ export async function extractFromLocalFolderFiles(fileList: FileList | File[]): 
     links,
     skippedCount,
     sourceLabel: `Local Folder (${files.length} files)`,
+  };
+}
+
+/**
+ * Extracts 1 or unlimited selected image files (works cleanly on mobile photo gallery & desktop).
+ */
+export async function extractFromSelectedImages(
+  fileList: FileList | File[]
+): Promise<ExtractedBulkMedia> {
+  const files = Array.from(fileList);
+  const res = await extractFromLocalFolderFiles(files);
+  return {
+    ...res,
+    sourceLabel:
+      files.length === 1 ? files[0].name : `${res.images.length} រូបភាព (Unlimited Upload)`,
   };
 }
 
@@ -243,40 +331,96 @@ export async function extractFromRarFile(file: File): Promise<ExtractedBulkMedia
   };
 }
 
-export async function scanCloudFolderForBanners(folderUrl: string): Promise<ExtractedBulkMedia> {
-  const res = await fetch('/api/scan-cloud-folder', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url: folderUrl.trim() }),
-  });
+export async function scanCloudFolderForBanners(inputText: string): Promise<ExtractedBulkMedia> {
+  const { directImages, directImageNames, folderUrls } = extractImageLinksAndFoldersFromText(inputText);
 
-  const data = (await res.json()) as {
-    ok?: boolean;
-    error?: string;
-    provider?: string;
-    folderTitle?: string;
-    images?: Array<{ id: string; name: string; url: string }>;
-  };
-
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'មិនអាចស្កេន Cloud Folder រូបភាពបានទេ។');
+  // If user pasted 1 or unlimited direct image URLs / Google Drive single image links, handle 100% client-side!
+  if (folderUrls.length === 0) {
+    if (directImages.length > 0) {
+      return {
+        images: directImages,
+        imageNames: directImageNames,
+        links: [],
+        skippedCount: 0,
+        sourceLabel:
+          directImages.length === 1
+            ? 'Direct Image Link'
+            : `${directImages.length} Image Links`,
+      };
+    }
+    throw new Error(
+      'សូម Paste តំណរូបភាព (https://... ឬ Google Drive File/Folder Link) ឱ្យបានត្រឹមត្រូវ។'
+    );
   }
 
-  const images: string[] = [];
-  const imageNames: string[] = [];
-  for (const img of data.images || []) {
-    const sanitized = sanitizeImageSrc(img.url);
-    if (sanitized) {
-      images.push(sanitized);
-      imageNames.push(img.name || data.folderTitle || '');
+  const allImages = [...directImages];
+  const allImageNames = [...directImageNames];
+  const seen = new Set(allImages);
+  let lastFolderTitle = '';
+  let folderErrors: string[] = [];
+
+  for (const folderUrl of folderUrls) {
+    try {
+      const res = await fetch('/api/scan-cloud-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: folderUrl.trim() }),
+      });
+
+      const rawBody = await res.text();
+      if (!rawBody || !rawBody.trim()) {
+        folderErrors.push(
+          'Server ស្កេន Folder មិនដំណើរការលើ Host នេះទេ — សូមប្រើប៊ូតុង "Upload រូបភាព (Unlimited)", "Upload .ZIP" ឬ Paste តំណរូបភាព Google Drive ផ្ទាល់!'
+        );
+        continue;
+      }
+
+      let data: {
+        ok?: boolean;
+        error?: string;
+        provider?: string;
+        folderTitle?: string;
+        images?: Array<{ id: string; name: string; url: string }>;
+      };
+      try {
+        data = JSON.parse(rawBody);
+      } catch {
+        folderErrors.push(
+          'Host នេះមិនគាំទ្រការស្កេន Folder ដោយផ្ទាល់ទេ (Static Host) — សូមប្រើ "Upload រូបភាព (Unlimited)" ឬ "Upload .ZIP" ឬ Paste តំណរូបភាពផ្ទាល់ជំនួស!'
+        );
+        continue;
+      }
+
+      if (!res.ok || !data.ok) {
+        folderErrors.push(data.error || 'មិនអាចស្កេន Cloud Folder រូបភាពបានទេ។');
+        continue;
+      }
+
+      if (data.folderTitle) lastFolderTitle = data.folderTitle;
+      for (const img of data.images || []) {
+        const sanitized = sanitizeImageSrc(img.url);
+        if (sanitized && !seen.has(sanitized)) {
+          seen.add(sanitized);
+          allImages.push(sanitized);
+          allImageNames.push(img.name || data.folderTitle || '');
+        }
+      }
+    } catch {
+      folderErrors.push(
+        'មិនអាចភ្ជាប់ទៅ Server ស្កេន Folder បានទេ — សូមប្រើ "Upload រូបភាព (Unlimited)" ឬ Paste តំណរូបភាពផ្ទាល់ជំនួស!'
+      );
     }
   }
 
+  if (allImages.length === 0 && folderErrors.length > 0) {
+    throw new Error(folderErrors[0]);
+  }
+
   return {
-    images,
-    imageNames,
+    images: allImages,
+    imageNames: allImageNames,
     links: [],
     skippedCount: 0,
-    sourceLabel: data.folderTitle || (data.provider === 'terabox' ? 'TeraBox Folder' : 'Google Drive Folder'),
+    sourceLabel: lastFolderTitle || (folderUrls.length > 0 ? 'Cloud Folder' : 'Direct Image Links'),
   };
 }

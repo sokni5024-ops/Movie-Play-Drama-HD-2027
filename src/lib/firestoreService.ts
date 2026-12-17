@@ -53,6 +53,12 @@ import {
   normalizeAnnualGiveaway,
   normalizeAnnualSubDiscount,
 } from './annualEventsEngine';
+import {
+  rollAdRewardForUser,
+  roundCoins,
+  sanitizeAdRewardRandomConfig,
+  type AdRewardRollResult,
+} from './adRewardEngine';
 import type {
   AdItem,
   AnnouncementItem,
@@ -235,6 +241,7 @@ export async function saveChannelSettings(settings: ChannelSettings): Promise<vo
           .slice(0, 300),
       },
       publicChannelUrl: (settings.publicChannelUrl || '').trim().slice(0, 500),
+      showDirectWatchButtons: Boolean(settings.showDirectWatchButtons),
       dailyVipPrice: Math.max(0, Number(settings.dailyVipPrice) || 0),
       dailyVipCurrency: (settings.dailyVipCurrency || 'USD').trim().slice(0, 12),
       dailyVipDurationHours: Math.max(1, Math.min(720, Number(settings.dailyVipDurationHours) || 24)),
@@ -275,9 +282,8 @@ export async function saveChannelSettings(settings: ChannelSettings): Promise<vo
         Math.min(100000, Math.floor(Number(settings.coinTopUpMinCustomCoins ?? 25) || 1))
       ),
       adRewardEnabled: settings.adRewardEnabled !== false,
-      adRewardCoinsPerClick: Math.max(
-        1,
-        Math.min(10000, Math.floor(Number(settings.adRewardCoinsPerClick ?? 2) || 1))
+      adRewardCoinsPerClick: roundCoins(
+        Math.max(0.001, Math.min(10000, Number(settings.adRewardCoinsPerClick ?? 2) || 0.001))
       ),
       adRewardDailyLimit: Math.max(
         1,
@@ -291,6 +297,14 @@ export async function saveChannelSettings(settings: ChannelSettings): Promise<vo
         0,
         Math.min(120, Math.floor(Number(settings.adRewardMinViewSeconds ?? 5) || 0))
       ),
+      ...(settings.adRewardRandomConfig
+        ? {
+            adRewardRandomConfig: sanitizeAdRewardRandomConfig(
+              settings.adRewardRandomConfig,
+              Number(settings.adRewardCoinsPerClick ?? 2) || 2
+            ),
+          }
+        : {}),
       ...(settings.coinDiscountEvent
         ? {
             coinDiscountEvent: {
@@ -1610,8 +1624,8 @@ export async function unlockVideoWithCoins(params: {
     throw new Error('Not enough Gold Coins in your wallet.');
   }
 
-  const nextBalance = params.wallet.balance - cost;
-  const nextTotalSpent = (params.wallet.totalSpent || 0) + cost;
+  const nextBalance = roundCoins(params.wallet.balance - cost);
+  const nextTotalSpent = roundCoins((params.wallet.totalSpent || 0) + cost);
   const nextUnlocked = [...params.wallet.unlockedItems, params.unlockKey].slice(-500);
   const tx: CoinTransaction = {
     id: generateDocumentId('tx'),
@@ -1651,7 +1665,8 @@ export async function claimAdRewardCoins(params: {
   wallet: UserWallet;
   settings: ChannelSettings;
   adTitle: string;
-}): Promise<UserWallet> {
+  adId?: string;
+}): Promise<{ wallet: UserWallet; roll: AdRewardRollResult }> {
   if (params.wallet.isWalletFrozen) {
     throw new Error(
       params.wallet.warningMessage ||
@@ -1661,7 +1676,6 @@ export async function claimAdRewardCoins(params: {
   if (params.settings.adRewardEnabled === false) {
     throw new Error('កម្មវិធីរកកាក់មាសពីការមើល Ads ត្រូវបានបិទបណ្តោះអាសន្ន។');
   }
-  const reward = Math.max(1, Math.min(10000, Math.floor(Number(params.settings.adRewardCoinsPerClick ?? 2) || 1)));
   const dailyLimit = Math.max(1, Math.min(500, Math.floor(Number(params.settings.adRewardDailyLimit ?? 10) || 1)));
   const todayKey = getTodayDateKey();
 
@@ -1670,14 +1684,25 @@ export async function claimAdRewardCoins(params: {
     throw new Error(`អ្នកបានឈានដល់ដែនកំណត់រកកាក់ពី Ads ប្រចាំថ្ងៃ (${dailyLimit}/${dailyLimit} ដង) ហើយ។ សូមសាកល្បងម្តងទៀតថ្ងៃស្អែក!`);
   }
 
+  const roll = rollAdRewardForUser({
+    settings: params.settings,
+    walletCode: params.wallet.walletCode,
+    adId: params.adId || params.adTitle || 'ad_default',
+    clickIndex: currentCount,
+  });
+  const reward = roundCoins(Math.max(0.001, Math.min(10000, roll.amount)));
+
   const nextDailyCount = currentCount + 1;
-  const nextBalance = (params.wallet.balance || 0) + reward;
-  const nextTotalEarned = (params.wallet.totalEarned || 0) + reward;
+  const nextBalance = roundCoins((params.wallet.balance || 0) + reward);
+  const nextTotalEarned = roundCoins((params.wallet.totalEarned || 0) + reward);
+  const txTitle = roll.isRandom
+    ? `មើល Ads (${roll.tierLabelKh}): ${params.adTitle}`.slice(0, 140)
+    : `មើល Ads: ${params.adTitle}`.slice(0, 140);
   const tx: CoinTransaction = {
     id: generateDocumentId('tx'),
     type: 'ad_reward',
     amount: reward,
-    title: `មើល Ads: ${params.adTitle}`.slice(0, 140),
+    title: txTitle,
     createdAtMs: Date.now(),
   };
   const nextTransactions = [tx, ...(params.wallet.recentTransactions || [])].slice(0, 50);
@@ -1702,7 +1727,7 @@ export async function claimAdRewardCoins(params: {
       recentTransactions: nextTransactions,
     };
     writeCachedWallet(updatedWallet);
-    return updatedWallet;
+    return { wallet: updatedWallet, roll: { ...roll, amount: reward } };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

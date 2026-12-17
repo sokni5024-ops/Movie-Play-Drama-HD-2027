@@ -40,6 +40,7 @@ import {
   resolveRotatedSponsor,
   rotateCollectionOrder,
 } from '../lib/adRotationEngine';
+import { formatCoinAmount, getAdRewardDisplayMeta } from '../lib/adRewardEngine';
 import { isCommunityPostPubliclyVisible } from '../lib/adultContentFilter';
 import {
   evaluateAnnualGiveawaySchedule,
@@ -223,6 +224,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
   // Direct Website Ad Click -> Claimable Gold Coin Reward Prompt
   const [pendingFeedAdReward, setPendingFeedAdReward] = useState<{
+    adId: string;
     adTitle: string;
     waitLeftSec: number;
   } | null>(null);
@@ -288,7 +290,8 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const rewardCoins = Math.max(0, Number(settings.referralRewardCoins ?? 10) || 0);
   const referralEnabled = settings.referralEnabled !== false;
   const adRewardEnabled = settings.adRewardEnabled !== false;
-  const adRewardPerClick = Math.max(1, Math.floor(Number(settings.adRewardCoinsPerClick ?? 2) || 2));
+  const adRewardMeta = useMemo(() => getAdRewardDisplayMeta(settings), [settings]);
+  const adRewardPerClick = adRewardMeta.fixedCoins;
   const adRewardDailyLimit = Math.max(1, Math.floor(Number(settings.adRewardDailyLimit ?? 10) || 10));
   const adRewardMinViewSec = Math.max(0, Math.floor(Number(settings.adRewardMinViewSeconds ?? 5) || 0));
   const adRewardCooldownSec = Math.max(0, Math.floor(Number(settings.adRewardCooldownSeconds ?? 15) || 0));
@@ -980,7 +983,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   };
 
   // Trigger a claimable Gold Coin reward toast when viewer clicks an ad on the site
-  const triggerFeedAdEngagementReward = (adTitle: string) => {
+  const triggerFeedAdEngagementReward = (adTitle: string, adId: string) => {
     if (!adRewardEnabled) return;
     const todayKey = getTodayDateKey();
     const todayCount = wallet?.adRewardDateKey === todayKey ? wallet.adRewardDailyCount || 0 : 0;
@@ -991,6 +994,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     }
     setFeedAdRewardNotice(null);
     setPendingFeedAdReward({
+      adId,
       adTitle,
       waitLeftSec: adRewardMinViewSec,
     });
@@ -1011,16 +1015,21 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         activeWallet = initRes.wallet;
       }
       if (!activeWallet) return;
-      const updated = await claimAdRewardCoins({
+      const { wallet: updated, roll } = await claimAdRewardCoins({
         wallet: activeWallet,
         settings,
         adTitle: pendingFeedAdReward.adTitle,
+        adId: pendingFeedAdReward.adId,
       });
       setLastAdRewardMs(Date.now());
       setWallet(updated);
       setPendingFeedAdReward(null);
-      setFeedAdRewardNotice(`ទទួលបាន +${adRewardPerClick} ${coinLabel} ពីការមើល Ads ជោគជ័យ!`);
-      window.setTimeout(() => setFeedAdRewardNotice(null), 4000);
+      setFeedAdRewardNotice(
+        roll.isRandom
+          ? `🎉 ${roll.tierLabelKh}! ទទួលបាន +${formatCoinAmount(roll.amount)} ${coinLabel} ពីការមើល Ads!`
+          : `ទទួលបាន +${formatCoinAmount(roll.amount)} ${coinLabel} ពីការមើល Ads ជោគជ័យ!`
+      );
+      window.setTimeout(() => setFeedAdRewardNotice(null), 5000);
     } catch (err) {
       setFeedAdRewardNotice(err instanceof Error ? err.message : 'Unable to claim ad reward.');
       setPendingFeedAdReward(null);
@@ -1032,25 +1041,25 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const handleTrackAdClick = (ad: AdItem, offerReward = true) => {
     void incrementAdClicks(ad.id, effectiveSafeMode);
     if (offerReward && ad.targetUrl !== '#vip') {
-      triggerFeedAdEngagementReward(ad.title);
+      triggerFeedAdEngagementReward(ad.title, `ad_${ad.id}`);
     }
   };
 
   const handleTrackSponsorClick = (sp: SponsorItem, offerReward = true) => {
     void incrementSponsorClicks(sp.id, effectiveSafeMode);
-    if (offerReward) triggerFeedAdEngagementReward(sp.name);
+    if (offerReward) triggerFeedAdEngagementReward(sp.name, `sp_${sp.id}`);
   };
 
   const handleTrackPromoClick = (pr: PromoVideoItem, offerReward = true) => {
     void incrementPromoClicks(pr.id, effectiveSafeMode);
-    if (offerReward) triggerFeedAdEngagementReward(pr.title);
+    if (offerReward) triggerFeedAdEngagementReward(pr.title, `pr_${pr.id}`);
   };
 
   const handleTrackDistroKidClick = (card: DistroKidPromoCard, offerReward = true) => {
     if (distroKidCards.some((d) => d.id === card.id)) {
       void incrementDistroKidCardClicks(card.id, effectiveSafeMode);
     }
-    if (offerReward) triggerFeedAdEngagementReward(card.title);
+    if (offerReward) triggerFeedAdEngagementReward(card.title, `dk_${card.id}`);
   };
 
   const openWalletModal = (nextTab: WalletModalTab) => {
@@ -1210,6 +1219,18 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const supportUrl = sanitizeExternalUrl(settings.supportLink);
   const supportQrSrc = sanitizeImageSrc(settings.supportQrUrl);
 
+  useEffect(() => {
+    const resolvedLogo = sanitizeImageSrc(settings.channelLogo);
+    if (!resolvedLogo || typeof document === 'undefined') return;
+    let iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (!iconLink) {
+      iconLink = document.createElement('link');
+      iconLink.rel = 'icon';
+      document.head.appendChild(iconLink);
+    }
+    iconLink.href = resolvedLogo;
+  }, [settings.channelLogo]);
+
   return (
     <div className="min-h-screen bg-[#EEF2F6] dark:bg-[#0E1621] text-slate-900 dark:text-slate-100 transition-colors">
       {/* Compact Sticky Telegram Channel Header (Viewer-Only Controls; Admin button only if already signed in as Admin) */}
@@ -1258,7 +1279,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               className="relative min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-mono font-bold whitespace-nowrap shrink-0 transition-colors"
             >
               <Coins className="w-4 h-4 shrink-0 text-amber-500" />
-              <span>{(wallet?.balance || 0).toLocaleString()}</span>
+              <span>{formatCoinAmount(wallet?.balance || 0)}</span>
               {pendingGifts.length > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center animate-pulse">
                   {pendingGifts.length}
@@ -1430,7 +1451,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 <span>កាបូប{coinLabel} (Gold Wallet)</span>
               </div>
               <span className="font-mono font-bold text-sm text-amber-600 dark:text-amber-400">
-                {(wallet?.balance || 0).toLocaleString()} {coinLabel}
+                {formatCoinAmount(wallet?.balance || 0)} {coinLabel}
               </span>
             </div>
 
@@ -1474,7 +1495,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
               {adRewardEnabled
-                ? `មើល Ads (+${adRewardPerClick} ${coinLabel}/ដង), ណែនាំមិត្ត (+${rewardCoins}) ឬ Top-Up តាម KHQR ដើម្បីដោះសោរឿងពិសេស!`
+                ? `មើល Ads (${adRewardMeta.shortBadge} ${coinLabel}/ដង), ណែនាំមិត្ត (+${rewardCoins}) ឬ Top-Up តាម KHQR ដើម្បីដោះសោរឿងពិសេស!`
                 : referralEnabled
                 ? `ណែនាំមិត្តភក្តិ ១ នាក់ ទទួលបាន +${rewardCoins} ${coinLabel} ឬ Top-Up តាម KHQR!`
                 : 'ប្រើកាក់មាសដើម្បីដោះសោរឿងជាប់កាក់មាស និងពិនិត្យរបាយការណ៍ប្រើប្រាស់។'}
@@ -1741,7 +1762,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   <div className="text-slate-600 dark:text-slate-300">
                     {pendingFeedAdReward.waitLeftSec > 0
                       ? `កំពុងផ្ទៀងផ្ទាត់ការចូលមើល Ads (${pendingFeedAdReward.waitLeftSec}s)...`
-                      : `រួចរាល់! ចុចប៊ូតុងខាងស្តាំដើម្បីទទួល +${adRewardPerClick} ${coinLabel}`}
+                      : adRewardMeta.isRandom
+                      ? `រួចរាល់! ចុចប៊ូតុងខាងស្តាំដើម្បីបើកសំណាង Random (${adRewardMeta.rangeLabel} ${coinLabel})`
+                      : `រួចរាល់! ចុចប៊ូតុងខាងស្តាំដើម្បីទទួល +${formatCoinAmount(adRewardPerClick)} ${coinLabel}`}
                   </div>
                 </div>
               </div>
@@ -1759,7 +1782,11 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
                   >
                     <Coins className="w-3.5 h-3.5" />
-                    {claimingFeedAdReward ? 'កំពុងបញ្ចូល...' : `ទទួល +${adRewardPerClick} ${coinLabel}`}
+                    {claimingFeedAdReward
+                      ? 'កំពុងបញ្ចូល...'
+                      : adRewardMeta.isRandom
+                      ? `បើកសំណាង ${coinLabel}`
+                      : `ទទួល +${formatCoinAmount(adRewardPerClick)} ${coinLabel}`}
                   </button>
                 )}
                 <button
@@ -2611,7 +2638,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-xs font-bold whitespace-nowrap transition-colors"
           >
             <Coins className="w-4 h-4 text-amber-500 shrink-0" />
-            <span className="font-mono">{(wallet?.balance || 0).toLocaleString()}</span>
+            <span className="font-mono">{formatCoinAmount(wallet?.balance || 0)}</span>
             <span className="hidden sm:inline">· របាយការណ៍</span>
           </button>
 
@@ -2738,6 +2765,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         deviceId={deviceId}
         violationCount={violationCount}
         isLocked={isProtectionLocked}
+        showDirectWatchButtons={Boolean(settings.showDirectWatchButtons)}
         onViolation={handleProtectionViolation}
         onClose={() => setProtectedPlayerState(null)}
       />

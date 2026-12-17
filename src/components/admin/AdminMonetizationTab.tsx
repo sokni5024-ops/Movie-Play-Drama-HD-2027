@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArrowDownUp,
+  Check,
   CheckCircle2,
   Disc3,
   Edit3,
   Globe,
+  Lock,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -97,7 +99,7 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
   const [requireScroll, setRequireScroll] = useState(settings.preLinkRequireScroll !== false);
   const [step2FallbackUrl, setStep2FallbackUrl] = useState(settings.preLinkStep2FallbackUrl || '');
   const [humanVerifyMode, setHumanVerifyMode] = useState<PreLinkHumanVerifyMode>(
-    settings.preLinkHumanVerifyMode || 'auto_detect'
+    settings.preLinkHumanVerifyMode || 'always_require'
   );
   const [humanVerifyWaitSeconds, setHumanVerifyWaitSeconds] = useState(
     settings.preLinkHumanVerifyWaitSeconds ?? 10
@@ -129,7 +131,7 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
     setStep2Seconds(settings.preLinkStep2Seconds ?? 10);
     setRequireScroll(settings.preLinkRequireScroll !== false);
     setStep2FallbackUrl(settings.preLinkStep2FallbackUrl || '');
-    setHumanVerifyMode(settings.preLinkHumanVerifyMode || 'auto_detect');
+    setHumanVerifyMode(settings.preLinkHumanVerifyMode || 'always_require');
     setHumanVerifyWaitSeconds(settings.preLinkHumanVerifyWaitSeconds ?? 10);
     setHumanVerifyGuide({
       ...DEFAULT_HUMAN_VERIFY_GUIDE,
@@ -239,7 +241,7 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
     if (!adForm || !adForm.title.trim() || !adForm.targetUrl.trim()) return;
     setSavingItem(true);
     try {
-      await upsertAd(adForm, adIsNew);
+      await upsertAd({ ...adForm, requiresHumanVerify: true }, adIsNew);
       setAdForm(null);
     } finally {
       setSavingItem(false);
@@ -1065,7 +1067,7 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                   isActive: true,
                   startDate: '',
                   endDate: '',
-                  requiresHumanVerify: false,
+                  requiresHumanVerify: true,
                   clicks: 0,
                 });
               } else if (subTab === 'sponsors') {
@@ -1328,17 +1330,16 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                     />
                     <span>Active</span>
                   </label>
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 rounded-lg cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(adForm.requiresHumanVerify)}
-                      onChange={(e) =>
-                        setAdForm({ ...adForm, requiresHumanVerify: e.target.checked })
-                      }
-                      className="accent-amber-600"
-                    />
+                  <div className="inline-flex flex-wrap items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/12 border border-emerald-500/35 px-2.5 py-1.5 rounded-lg select-none">
+                    <span className="w-4 h-4 rounded bg-emerald-500 text-white inline-flex items-center justify-center shrink-0">
+                      <Check className="w-3 h-3 stroke-[3]" />
+                    </span>
                     <span>Ads នេះមានផ្ទាំង Verify you are human (តម្រូវចុច Verify + រង់ចាំ {humanVerifyWaitSeconds}s)</span>
-                  </label>
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 text-[10px] font-bold">
+                      <Lock className="w-2.5 h-2.5" />
+                      Lock ✓ ដំណើរការស្រាប់
+                    </span>
+                  </div>
                 </div>
                 <button
                   type="submit"

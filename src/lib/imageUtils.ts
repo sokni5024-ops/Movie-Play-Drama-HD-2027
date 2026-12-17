@@ -5,6 +5,8 @@
  * - Preserves Animated .gif files directly as Base64 without flattening animation frames
  */
 
+import { resolveWebsiteLogoPreset } from './websiteLogoPresets';
+
 const MAX_BASE64_LENGTH = 360_000; // safely below 450,000 Firestore rule cap & 1MB doc limit
 
 export function sanitizeExternalUrl(raw: string | undefined | null): string {
@@ -208,6 +210,8 @@ export function sanitizeImageSrc(raw: string | undefined | null): string {
   if (!raw) return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  const presetSvg = resolveWebsiteLogoPreset(trimmed);
+  if (presetSvg) return presetSvg;
   if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) return trimmed;
   if (trimmed.startsWith('data:image/')) {
     const allowedPrefixes = [

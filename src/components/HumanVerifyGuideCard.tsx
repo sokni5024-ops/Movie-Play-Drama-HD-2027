@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import {
+  ArrowDown,
   ArrowRight,
   CheckCircle2,
   Clock,
   Loader2,
+  Lock,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
@@ -17,7 +19,9 @@ export interface HumanVerifyGuideCardProps {
   waitSeconds: number;
   waitLeft: number;
   providerLabel: string;
-  onClickVerify: () => void;
+  onClickVerify?: () => void;
+  onFocusAdFrame?: () => void;
+  targetInAdIframe?: boolean;
   previewMode?: boolean;
 }
 
@@ -277,6 +281,8 @@ export const HumanVerifyGuideCard: React.FC<HumanVerifyGuideCardProps> = ({
   waitLeft,
   providerLabel,
   onClickVerify,
+  onFocusAdFrame,
+  targetInAdIframe = false,
   previewMode = false,
 }) => {
   const guide: HumanVerifyGuideConfig = {
@@ -409,7 +415,7 @@ export const HumanVerifyGuideCard: React.FC<HumanVerifyGuideCardProps> = ({
       )}
 
       {/* Character / Symbol actively pointing straight at the Verify Box */}
-      <div className="flex items-center gap-2.5 sm:gap-3.5">
+      <div className="flex items-start sm:items-center gap-2.5 sm:gap-3.5">
         {guide.enabled && (
           <PointingCharacterVisual
             preset={guide.preset}
@@ -421,26 +427,49 @@ export const HumanVerifyGuideCard: React.FC<HumanVerifyGuideCardProps> = ({
 
         <div className="flex-1 min-w-0 space-y-2">
           {stage === 'pending' && (
-            <button
-              type="button"
-              onClick={onClickVerify}
-              className="w-full min-h-[54px] px-3.5 sm:px-4 py-2.5 rounded-xl bg-white dark:bg-[#0E1621] hover:bg-amber-50/70 dark:hover:bg-[#13202E] active:scale-[0.99] border-2 border-amber-500/75 flex items-center justify-between gap-2.5 transition-all shadow-sm text-left"
-            >
-              <span className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                <span className="w-6 h-6 rounded-md border-2 border-amber-500 bg-amber-50 dark:bg-[#17212B] flex items-center justify-center shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight">
-                    Verify you are human
-                  </span>
-                  <span className="block text-[11px] text-slate-600 dark:text-slate-300 leading-tight mt-0.5">
-                    ចុចត្រង់នេះ · រង់ចាំ {waitSeconds} វិនាទី ({waitSeconds}s)
-                  </span>
+            <div className="w-full px-3 sm:px-4 py-3 rounded-xl bg-white dark:bg-[#0E1621] border-2 border-amber-500/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 shadow-sm text-left">
+              <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className="w-7 h-7 mt-0.5 sm:mt-0 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center shrink-0 shadow-xs animate-bounce motion-reduce:animate-none"
+                >
+                  <ArrowDown className="w-4 h-4 stroke-[2.8]" />
                 </span>
-              </span>
-              <span className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold shrink-0">
-                Verify
-              </span>
-            </button>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
+                      ចុចប្រអប់ [ ] Verify ក្នុងផ្ទាំង Ads ខាងក្រោម
+                    </span>
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold whitespace-nowrap">
+                      <Lock className="w-2.5 h-2.5" />
+                      {waitSeconds}s
+                    </span>
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 leading-snug mt-0.5">
+                    Tap Verify inside the Ad box below · ប្រព័ន្ធនឹងរាប់ {waitSeconds} វិនាទីដោយស្វ័យប្រវត្តិ
+                  </p>
+                </div>
+              </div>
+              {targetInAdIframe ? (
+                <button
+                  type="button"
+                  onClick={() => onFocusAdFrame?.()}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-800 dark:text-amber-200 text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                  ចុចក្នុង Ads ខាងក្រោម
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onClickVerify?.()}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold whitespace-nowrap shrink-0"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                  Preview Next
+                </button>
+              )}
+            </div>
           )}
 
           {stage === 'waiting' && (

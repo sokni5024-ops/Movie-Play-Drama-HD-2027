@@ -286,6 +286,37 @@ service cloud.firestore {
       );
     }
 
+    function isOptionalAdRewardRandomConfig(data) {
+      return !('adRewardRandomConfig' in data) || (
+        data.adRewardRandomConfig is map
+        && data.adRewardRandomConfig.keys().hasAll([
+          'enabled', 'scheduleMode', 'minCoins', 'maxCoins', 'luckCurve',
+          'customValues', 'dailyVarianceEnabled', 'weeklyBoostEnabled', 'randomSeed'
+        ])
+        && data.adRewardRandomConfig.keys().hasOnly([
+          'enabled', 'scheduleMode', 'minCoins', 'maxCoins', 'luckCurve',
+          'customValues', 'dailyVarianceEnabled', 'weeklyBoostEnabled', 'randomSeed'
+        ])
+        && data.adRewardRandomConfig.enabled is bool
+        && data.adRewardRandomConfig.scheduleMode in ['fixed', 'daily', 'weekly', 'daily_weekly']
+        && data.adRewardRandomConfig.minCoins is number
+        && data.adRewardRandomConfig.minCoins >= 0.001
+        && data.adRewardRandomConfig.minCoins <= 10000
+        && data.adRewardRandomConfig.maxCoins is number
+        && data.adRewardRandomConfig.maxCoins >= data.adRewardRandomConfig.minCoins
+        && data.adRewardRandomConfig.maxCoins <= 10000
+        && data.adRewardRandomConfig.luckCurve in ['conservative', 'balanced', 'generous']
+        && data.adRewardRandomConfig.customValues is list
+        && data.adRewardRandomConfig.customValues.size() <= 24
+        && (data.adRewardRandomConfig.customValues.size() == 0 || data.adRewardRandomConfig.customValues[0] is number)
+        && data.adRewardRandomConfig.dailyVarianceEnabled is bool
+        && data.adRewardRandomConfig.weeklyBoostEnabled is bool
+        && data.adRewardRandomConfig.randomSeed is number
+        && data.adRewardRandomConfig.randomSeed >= 1
+        && data.adRewardRandomConfig.randomSeed <= 999999
+      );
+    }
+
     // ==================== VALIDATION BLUEPRINTS ====================
     function isValidChannelSettings(data) {
       return data.keys().hasAll([
@@ -310,11 +341,11 @@ service cloud.firestore {
           'coinTopUpEnabled', 'coinTopUpCurrency', 'coinTopUpPackages',
           'coinTopUpCustomRatePerUnit', 'coinTopUpMinCustomCoins',
           'adRewardEnabled', 'adRewardCoinsPerClick', 'adRewardDailyLimit',
-          'adRewardCooldownSeconds', 'adRewardMinViewSeconds',
+          'adRewardCooldownSeconds', 'adRewardMinViewSeconds', 'adRewardRandomConfig',
           'antiFraudConfig', 'contentProtection', 'adRotationConfig',
           'communityEnabled', 'communityDailyLimit', 'communityReviewMinutes',
           'annualSubscriptionDiscount', 'annualCoinGiveaway',
-          'updatedAt'
+          'showDirectWatchButtons', 'updatedAt'
         ])
         && isValidString(data.channelName, 1, 120)
         && isValidString(data.channelHandle, 1, 80)
@@ -358,10 +389,11 @@ service cloud.firestore {
         && isOptionalNumber(data, 'coinTopUpCustomRatePerUnit', 0, 100000)
         && isOptionalNumber(data, 'coinTopUpMinCustomCoins', 1, 100000)
         && isOptionalBool(data, 'adRewardEnabled')
-        && isOptionalNumber(data, 'adRewardCoinsPerClick', 1, 10000)
+        && isOptionalNumber(data, 'adRewardCoinsPerClick', 0.001, 10000)
         && isOptionalNumber(data, 'adRewardDailyLimit', 1, 500)
         && isOptionalNumber(data, 'adRewardCooldownSeconds', 0, 3600)
         && isOptionalNumber(data, 'adRewardMinViewSeconds', 0, 120)
+        && isOptionalAdRewardRandomConfig(data)
         && isOptionalAntiFraudConfig(data)
         && isOptionalContentProtection(data)
         && isOptionalAdRotationConfig(data)
@@ -370,6 +402,7 @@ service cloud.firestore {
         && isOptionalNumber(data, 'communityReviewMinutes', 1, 1440)
         && isOptionalAnnualSubscriptionDiscount(data)
         && isOptionalAnnualCoinGiveaway(data)
+        && isOptionalBool(data, 'showDirectWatchButtons')
         && data.updatedAt is timestamp;
     }
 
@@ -627,6 +660,24 @@ service cloud.firestore {
         && ('adRewardCoinsPerClick' in get(/databases/$(database)/documents/settings/channel).data)
         ? get(/databases/$(database)/documents/settings/channel).data.adRewardCoinsPerClick
         : 2;
+    }
+
+    function configuredAdRewardMinCoins() {
+      return exists(/databases/$(database)/documents/settings/channel)
+        && ('adRewardRandomConfig' in get(/databases/$(database)/documents/settings/channel).data)
+        && get(/databases/$(database)/documents/settings/channel).data.adRewardRandomConfig.enabled == true
+        && get(/databases/$(database)/documents/settings/channel).data.adRewardRandomConfig.scheduleMode != 'fixed'
+        ? get(/databases/$(database)/documents/settings/channel).data.adRewardRandomConfig.minCoins
+        : configuredAdRewardCoins();
+    }
+
+    function configuredAdRewardMaxCoins() {
+      return exists(/databases/$(database)/documents/settings/channel)
+        && ('adRewardRandomConfig' in get(/databases/$(database)/documents/settings/channel).data)
+        && get(/databases/$(database)/documents/settings/channel).data.adRewardRandomConfig.enabled == true
+        && get(/databases/$(database)/documents/settings/channel).data.adRewardRandomConfig.scheduleMode != 'fixed'
+        ? get(/databases/$(database)/documents/settings/channel).data.adRewardRandomConfig.maxCoins
+        : configuredAdRewardCoins();
     }
 
     function configuredAdRewardDailyLimit() {
@@ -1123,7 +1174,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalSpent', 'unlockedItems', 'recentTransactions', 'updatedAt'])
             && incoming().balance < existing().balance
             && incoming().balance >= 0
-            && incoming().totalSpent == existing().totalSpent + (existing().balance - incoming().balance)
+            && math.abs((incoming().totalSpent - existing().totalSpent) - (existing().balance - incoming().balance)) <= 0.001
             && incoming().unlockedItems.size() == existing().unlockedItems.size() + 1
           ) || (
             // One-time friend referral reward credited to inviter's wallet (blocked if restricted/frozen)
@@ -1132,15 +1183,18 @@ service cloud.firestore {
             && (!('isWalletFrozen' in existing()) || existing().isWalletFrozen == false)
             && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalEarned', 'referralCount', 'recentTransactions', 'updatedAt'])
             && incoming().referralCount == existing().referralCount + 1
-            && incoming().balance == existing().balance + configuredReferralReward()
-            && incoming().totalEarned == existing().totalEarned + configuredReferralReward()
+            && math.abs((incoming().balance - existing().balance) - configuredReferralReward()) <= 0.001
+            && math.abs((incoming().totalEarned - existing().totalEarned) - configuredReferralReward()) <= 0.001
           ) || (
-            // Verified ad-view/click Gold Coin reward capped by Admin settings & daily limit
+            // Verified ad-view/click Gold Coin reward (fixed or daily/weekly random) capped by Admin settings & daily limit
             isAdRewardSystemEnabled()
             && (!('isWalletFrozen' in existing()) || existing().isWalletFrozen == false)
             && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalEarned', 'adRewardDateKey', 'adRewardDailyCount', 'recentTransactions', 'updatedAt'])
-            && incoming().balance == existing().balance + configuredAdRewardCoins()
-            && incoming().totalEarned == existing().totalEarned + configuredAdRewardCoins()
+            && (incoming().balance - existing().balance) >= configuredAdRewardMinCoins() - 0.0005
+            && (incoming().balance - existing().balance) <= configuredAdRewardMaxCoins() + 0.0005
+            && (incoming().totalEarned - existing().totalEarned) >= configuredAdRewardMinCoins() - 0.0005
+            && (incoming().totalEarned - existing().totalEarned) <= configuredAdRewardMaxCoins() + 0.0005
+            && math.abs((incoming().balance - existing().balance) - (incoming().totalEarned - existing().totalEarned)) <= 0.001
             && incoming().adRewardDateKey is string
             && incoming().adRewardDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
             && incoming().adRewardDailyCount is number

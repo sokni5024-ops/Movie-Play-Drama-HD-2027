@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowDownUp,
   ArrowLeft,
   CheckCircle2,
@@ -212,7 +213,7 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
     ? Math.max(5, Math.min(30, durations.step2Seconds || durations.step1Seconds || 8))
     : 0;
   const requireScroll = settings.preLinkRequireScroll !== false;
-  const humanVerifyMode = settings.preLinkHumanVerifyMode || 'auto_detect';
+  const humanVerifyMode = settings.preLinkHumanVerifyMode || 'always_require';
   const humanVerifyWaitSeconds = Math.max(
     3,
     Math.min(120, Math.floor(Number(settings.preLinkHumanVerifyWaitSeconds ?? 10) || 10))
@@ -241,6 +242,11 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
 
   const autoAdvancedRef = useRef(false);
   const step2ScrollRef = useRef<HTMLDivElement | null>(null);
+  const step2AdBoxRef = useRef<HTMLDivElement | null>(null);
+  const step2IframeRef = useRef<HTMLIFrameElement | null>(null);
+  const step2IframeLoadCountRef = useRef(0);
+  const step2EnteredAtRef = useRef(0);
+  const pointerInsideAdIframeRef = useRef(false);
   const userAdScrollRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTopRef = useRef(0);
   const lastActivityMsRef = useRef(0);
@@ -416,6 +422,9 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
     setHumanVerifyStage('pending');
     setHumanVerifyWaitLeft(humanVerifyWaitSeconds);
     autoAdvancedRef.current = false;
+    step2IframeLoadCountRef.current = 0;
+    step2EnteredAtRef.current = 0;
+    pointerInsideAdIframeRef.current = false;
     lastScrollTopRef.current = 0;
     lastActivityMsRef.current = 0;
     activeAccumulatorMsRef.current = 0;
@@ -446,7 +455,7 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
     return () => window.removeEventListener('message', handleFrameMessage);
   }, [target, stage, humanVerifyMode]);
 
-  // Mandatory 10-second countdown AFTER user clicks "Verify you are human"
+  // Mandatory 10-second countdown AFTER user clicks the real Verify box INSIDE the Ad iframe
   useEffect(() => {
     if (!target || stage !== 'step2' || !humanVerifyRequired || humanVerifyStage !== 'waiting') return;
     const interval = window.setInterval(() => {
@@ -461,6 +470,63 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
     }, 1000);
     return () => window.clearInterval(interval);
   }, [target, stage, humanVerifyRequired, humanVerifyStage]);
+
+  const startRealAdVerifyCountdown = useCallback(() => {
+    setHumanVerifyStage((prev) => {
+      if (prev !== 'pending') return prev;
+      return 'waiting';
+    });
+    setHumanVerifyWaitLeft(humanVerifyWaitSeconds);
+    lastActivityMsRef.current = Date.now();
+    setIsScrollingActive(true);
+  }, [humanVerifyWaitSeconds]);
+
+  // Detect real tap/click INSIDE the Ad iframe (e.g. ADEX "Verify you are human" checkbox)
+  useEffect(() => {
+    if (!target || stage !== 'step2' || !humanVerifyRequired || humanVerifyStage !== 'pending') {
+      return;
+    }
+
+    const triggerIfAdIframeFocused = () => {
+      if (Date.now() - step2EnteredAtRef.current < 600) return;
+      const iframeEl = step2IframeRef.current;
+      if (!iframeEl) return;
+      if (document.activeElement === iframeEl || pointerInsideAdIframeRef.current) {
+        startRealAdVerifyCountdown();
+      }
+    };
+
+    const handleWindowBlur = () => {
+      triggerIfAdIframeFocused();
+      // Mobile browsers sometimes update document.activeElement 30–60ms after window blur
+      window.setTimeout(triggerIfAdIframeFocused, 60);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden && pointerInsideAdIframeRef.current) {
+        if (Date.now() - step2EnteredAtRef.current >= 600) {
+          startRealAdVerifyCountdown();
+        }
+      }
+    };
+
+    // Fallback poll for iOS Safari / Android Brave / WebView where window.blur may be suppressed
+    const focusPoll = window.setInterval(() => {
+      if (!iframeLoaded) return;
+      if (Date.now() - step2EnteredAtRef.current < 600) return;
+      if (step2IframeRef.current && document.activeElement === step2IframeRef.current) {
+        startRealAdVerifyCountdown();
+      }
+    }, 250);
+
+    window.addEventListener('blur', handleWindowBlur);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearInterval(focusPoll);
+      window.removeEventListener('blur', handleWindowBlur);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [target, stage, humanVerifyRequired, humanVerifyStage, iframeLoaded, startRealAdVerifyCountdown]);
 
   // Step 1 countdown interval (with tamper-safe anti-bypass clock check)
   useEffect(() => {
@@ -529,10 +595,18 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
     setManualHumanVerifyTriggered(false);
     setHumanVerifyStage('pending');
     setHumanVerifyWaitLeft(humanVerifyWaitSeconds);
+    step2IframeLoadCountRef.current = 0;
+    step2EnteredAtRef.current = Date.now();
+    pointerInsideAdIframeRef.current = false;
     lastScrollTopRef.current = 0;
     lastActivityMsRef.current = requireScroll ? 0 : Date.now();
     activeAccumulatorMsRef.current = 0;
     tamperClockRef.current = createTamperSafeClock();
+
+    // Ensure focus starts outside the iframe so only a real user tap inside the Ad triggers Verify
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
 
     window.requestAnimationFrame(() => {
       if (step2ScrollRef.current) {
@@ -754,12 +828,9 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
     !humanVerifyRequired || (humanVerifyStage === 'verified' && humanVerifyWaitLeft === 0);
   const canContinueToVideo = step2Remaining === 0 && isHumanVerifyCleared;
 
-  const handleClickHumanVerify = () => {
-    if (humanVerifyStage !== 'pending') return;
-    setHumanVerifyStage('waiting');
-    setHumanVerifyWaitLeft(humanVerifyWaitSeconds);
-    registerBrowseGesture('down');
-  };
+  const scrollToStep2AdBox = useCallback(() => {
+    step2AdBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, []);
 
   // Bottom Back button handler -> if Community Post has a User Ad, show User Ad next; otherwise open video!
   const handleBackAndContinueToVideo = () => {
@@ -1100,8 +1171,12 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
             {/* Sticky Live Engagement & Countdown Status Bar */}
             <div
               className={`shrink-0 px-4 sm:px-5 py-3 border-b transition-colors ${
-                step2Remaining === 0
+                canContinueToVideo
                   ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30'
+                  : step2Remaining === 0 && humanVerifyRequired && humanVerifyStage === 'pending'
+                  ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-500/30'
+                  : step2Remaining === 0 && humanVerifyRequired && humanVerifyStage === 'waiting'
+                  ? 'bg-sky-50 dark:bg-[#0088CC]/15 border-sky-200 dark:border-[#2AABEE]/30'
                   : !requireScroll || isScrollingActive
                   ? 'bg-sky-50 dark:bg-[#0088CC]/15 border-sky-200 dark:border-[#2AABEE]/30'
                   : 'bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-500/30'
@@ -1111,15 +1186,23 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div
                     className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                      step2Remaining === 0
+                      canContinueToVideo
                         ? 'bg-emerald-500 text-white'
+                        : step2Remaining === 0 && humanVerifyRequired && humanVerifyStage === 'pending'
+                        ? 'bg-amber-500 text-slate-950'
+                        : step2Remaining === 0 && humanVerifyRequired && humanVerifyStage === 'waiting'
+                        ? 'bg-[#0088CC] text-white'
                         : !requireScroll || isScrollingActive
                         ? 'bg-[#0088CC] text-white'
                         : 'bg-amber-500 text-white'
                     }`}
                   >
-                    {step2Remaining === 0 ? (
+                    {canContinueToVideo ? (
                       <CheckCircle2 className="w-5 h-5" />
+                    ) : step2Remaining === 0 && humanVerifyRequired && humanVerifyStage === 'pending' ? (
+                      <ShieldAlert className="w-5 h-5" />
+                    ) : step2Remaining === 0 && humanVerifyRequired && humanVerifyStage === 'waiting' ? (
+                      <Timer className="w-5 h-5" />
                     ) : !requireScroll || isScrollingActive ? (
                       <PlayCircle className="w-5 h-5" />
                     ) : (
@@ -1128,8 +1211,12 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                   </div>
                   <div className="min-w-0">
                     <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-snug">
-                      {step2Remaining === 0
+                      {canContinueToVideo
                         ? 'រួចរាល់! សូមចុចប៊ូតុង Back ខាងក្រោម'
+                        : step2Remaining === 0 && humanVerifyRequired && humanVerifyStage === 'pending'
+                        ? 'សូមចុចប្រអប់ Verify ក្នុងផ្ទាំង Ads ខាងក្រោម!'
+                        : step2Remaining === 0 && humanVerifyRequired && humanVerifyStage === 'waiting'
+                        ? `កំពុងផ្ទៀងផ្ទាត់ Verify... សូមរង់ចាំ ${humanVerifyWaitLeft} វិនាទី`
                         : !requireScroll
                         ? `កំពុងមើលគេហទំព័រផ្សព្វផ្សាយ · នៅសល់ ${formatCountdownLabel(step2Remaining)}`
                         : isScrollingActive
@@ -1137,8 +1224,12 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                         : 'នាទីត្រូវបានផ្អាក! សូមអូសចុះឡើង (Scroll Down / Up)'}
                     </div>
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
-                      {step2Remaining === 0
+                      {canContinueToVideo
                         ? `ចុច Back ដើម្បីចូលទៅ ${providerLabel} ដោយស្វ័យប្រវត្តិ`
+                        : step2Remaining === 0 && humanVerifyRequired && humanVerifyStage === 'pending'
+                        ? `ចុច [ ] Verify ក្នុងប្រអប់ Ads ហើយរង់ចាំ ${humanVerifyWaitSeconds}s ទើបអាចចុច Back បាន`
+                        : step2Remaining === 0 && humanVerifyRequired && humanVerifyStage === 'waiting'
+                        ? `សូមរង់ចាំឱ្យគ្រប់ ${humanVerifyWaitSeconds} វិនាទី (នៅសល់ ${humanVerifyWaitLeft}s)`
                         : requireScroll
                         ? 'សូមអូសមើលព័ត៌មានផ្សព្វផ្សាយខាងក្រោមចុះឡើងដូចមនុស្សពិត ទើបនាទីបន្តដើរ'
                         : 'សូមរង់ចាំបន្តិចដើម្បីបញ្ចប់ការទស្សនាការផ្សព្វផ្សាយ'}
@@ -1149,14 +1240,22 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                 {/* Live Timer Pill */}
                 <div
                   className={`px-3 py-1.5 rounded-xl font-mono tabular-nums text-sm font-bold shrink-0 border ${
-                    step2Remaining === 0
+                    canContinueToVideo
                       ? 'bg-emerald-500 text-white border-emerald-400'
+                      : step2Remaining === 0 && humanVerifyRequired && humanVerifyStage === 'pending'
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
                       : !requireScroll || isScrollingActive
                       ? 'bg-white dark:bg-[#0E1621] text-[#0088CC] dark:text-[#2AABEE] border-[#2AABEE]/40'
                       : 'bg-white dark:bg-[#0E1621] text-amber-600 dark:text-amber-300 border-amber-400/50'
                   }`}
                 >
-                  {step2Remaining === 0 ? '0s ✓' : formatCountdownLabel(step2Remaining)}
+                  {canContinueToVideo
+                    ? '0s ✓'
+                    : step2Remaining === 0 && humanVerifyRequired
+                    ? humanVerifyStage === 'pending'
+                      ? 'Verify'
+                      : `${humanVerifyWaitLeft}s`
+                    : formatCountdownLabel(step2Remaining)}
                 </div>
               </div>
 
@@ -1190,9 +1289,39 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
               }}
               className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 scroll-smooth"
             >
-              {/* Simulated In-App Ad Browser Bar */}
+              {/* Pointing Character / Symbol Guide DIRECTLY ABOVE the real Ad box */}
+              {humanVerifyRequired && (
+                <HumanVerifyGuideCard
+                  config={settings.humanVerifyGuide}
+                  stage={humanVerifyStage}
+                  waitSeconds={humanVerifyWaitSeconds}
+                  waitLeft={humanVerifyWaitLeft}
+                  providerLabel={providerLabel}
+                  targetInAdIframe={true}
+                  onFocusAdFrame={scrollToStep2AdBox}
+                />
+              )}
+
+              {/* Simulated In-App Ad Browser Bar + Real Ad Iframe (where user clicks real Verify box!) */}
               {step2AdTarget && (
-                <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] overflow-hidden shadow-sm">
+                <div
+                  ref={step2AdBoxRef}
+                  className={`rounded-2xl bg-white dark:bg-[#0E1621] overflow-hidden shadow-sm transition-all ${
+                    humanVerifyRequired && humanVerifyStage === 'pending'
+                      ? 'border-2 border-amber-500 ring-4 ring-amber-500/20'
+                      : 'border border-slate-200 dark:border-white/10'
+                  }`}
+                >
+                  {humanVerifyRequired && humanVerifyStage === 'pending' && (
+                    <div className="px-3.5 py-2 bg-amber-500 text-slate-950 flex items-center justify-center gap-2 text-xs font-extrabold text-center">
+                      <ArrowDown className="w-4 h-4 animate-bounce shrink-0" />
+                      <span>
+                        សូមចុចប្រអប់ [ ] Verify ក្នុងផ្ទាំង Ads ខាងក្រោមនេះ (Tap Verify inside this Ad)
+                      </span>
+                      <ArrowDown className="w-4 h-4 animate-bounce shrink-0" />
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-100 dark:bg-[#17212B] border-b border-slate-200 dark:border-white/10">
                     <div className="flex items-center gap-2 min-w-0">
                       <Globe className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE] shrink-0" />
@@ -1208,6 +1337,9 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                         if (step2AdTarget.adItem) onClickAd(step2AdTarget.adItem);
                         if (step2AdTarget.sponsorItem) onClickSponsor(step2AdTarget.sponsorItem);
                         registerBrowseGesture('down');
+                        if (humanVerifyRequired && humanVerifyStage === 'pending') {
+                          startRealAdVerifyCountdown();
+                        }
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0088CC] hover:bg-[#0077B3] text-white text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors"
                     >
@@ -1237,6 +1369,9 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                         if (step2AdTarget.adItem) onClickAd(step2AdTarget.adItem);
                         if (step2AdTarget.sponsorItem) onClickSponsor(step2AdTarget.sponsorItem);
                         registerBrowseGesture('down');
+                        if (humanVerifyRequired && humanVerifyStage === 'pending') {
+                          startRealAdVerifyCountdown();
+                        }
                       }}
                       className="px-3 py-2 rounded-xl bg-slate-900 dark:bg-white/10 hover:bg-slate-800 dark:hover:bg-white/20 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
                     >
@@ -1244,8 +1379,19 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                     </a>
                   </div>
 
-                  {/* Live Embedded Website Preview */}
-                  <div className="relative w-full h-[340px] sm:h-[380px] bg-slate-100 dark:bg-[#0B121B]">
+                  {/* Live Embedded Website Preview (Real AdEx Verify checkbox lives inside this iframe) */}
+                  <div
+                    onMouseEnter={() => {
+                      pointerInsideAdIframeRef.current = true;
+                    }}
+                    onMouseLeave={() => {
+                      pointerInsideAdIframeRef.current = false;
+                    }}
+                    onTouchStart={() => {
+                      pointerInsideAdIframeRef.current = true;
+                    }}
+                    className="relative w-full h-[360px] sm:h-[400px] bg-slate-100 dark:bg-[#0B121B]"
+                  >
                     {!iframeLoaded && (
                       <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center gap-2 pointer-events-none">
                         <Globe className="w-7 h-7 text-[#2AABEE] animate-pulse" />
@@ -1253,14 +1399,27 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                           កំពុងផ្ទុកគេហទំព័រផ្សព្វផ្សាយ...
                         </div>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-xs">
-                          សូមអូសចុះឡើងនៅលើទំព័រនេះ ដើម្បីមើលព័ត៌មានផ្សព្វផ្សាយ និងឱ្យនាទីបន្តដើរ។
+                          សូមអូសចុះឡើង និងចុចប្រអប់ Verify ក្នុងផ្ទាំង Ads នេះប្រសិនបើមានបង្ហាញ។
                         </p>
                       </div>
                     )}
                     <iframe
+                      ref={step2IframeRef}
                       src={step2AdTarget.url}
                       title={step2AdTarget.title}
-                      onLoad={() => setIframeLoaded(true)}
+                      onLoad={() => {
+                        setIframeLoaded(true);
+                        step2IframeLoadCountRef.current += 1;
+                        // When the user clicks real Verify inside ADEX, ADEX redirects the iframe (2nd+ load)
+                        if (
+                          step2IframeLoadCountRef.current >= 2 &&
+                          humanVerifyRequired &&
+                          humanVerifyStage === 'pending' &&
+                          Date.now() - step2EnteredAtRef.current >= 1000
+                        ) {
+                          startRealAdVerifyCountdown();
+                        }
+                      }}
                       sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
                       referrerPolicy="no-referrer"
                       className="w-full h-full border-0 relative z-10 bg-white"
@@ -1288,18 +1447,6 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                     </div>
                   </div>
                 </div>
-              )}
-
-              {/* Conditional Mandatory "Verify you are human" + Pointing Character/Symbol Guide + Wait Gate */}
-              {humanVerifyRequired && (
-                <HumanVerifyGuideCard
-                  config={settings.humanVerifyGuide}
-                  stage={humanVerifyStage}
-                  waitSeconds={humanVerifyWaitSeconds}
-                  waitLeft={humanVerifyWaitLeft}
-                  providerLabel={providerLabel}
-                  onClickVerify={handleClickHumanVerify}
-                />
               )}
 
               {/* Interactive Reading Prompt Card */}
@@ -1438,7 +1585,7 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                         ? `Back (ផ្អាក ${formatCountdownLabel(step2Remaining)} · អូសចុះឡើង)`
                         : `Back & Continue (${formatCountdownLabel(step2Remaining)})`
                       : humanVerifyStage === 'pending'
-                        ? 'សូមចុច "Verify you are human" ជាមុនសិន'
+                        ? 'សូមចុចប្រអប់ Verify ក្នុងផ្ទាំង Ads ខាងលើជាមុនសិន'
                         : `Verify រង់ចាំ ${humanVerifyWaitLeft}s ទៀត...`}
                   </button>
                 </div>

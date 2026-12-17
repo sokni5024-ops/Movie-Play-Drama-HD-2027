@@ -32,6 +32,7 @@ interface ProtectedVideoPlayerModalProps {
   deviceId: string;
   violationCount: number;
   isLocked: boolean;
+  showDirectWatchButtons?: boolean;
   onViolation: (ev: ProtectionViolationEvent) => void;
   onClose: () => void;
 }
@@ -63,6 +64,7 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
   deviceId,
   violationCount,
   isLocked,
+  showDirectWatchButtons = false,
   onViolation,
   onClose,
 }) => {
@@ -602,7 +604,7 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                   <ShieldCheck className="w-4 h-4 text-emerald-400" />
                 </div>
               )}
-              {embedInfo.isGoogleDrive && (
+              {embedInfo.isGoogleDrive && showDirectWatchButtons && (
                 <div className="absolute bottom-2 left-2 right-2 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-black/80 border border-white/15 text-[11px] text-slate-200 backdrop-blur-sm">
                   <span>បើចុច Play លើទូរស័ព្ទមិនដើរ (Browser បិទ Cookie)៖</span>
                   <button
@@ -695,14 +697,16 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                   <RefreshCw className="w-3 h-3" />
                   <span>ផ្ទុកឡើងវិញ</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={handleGuardedExternalLaunch}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0088CC]/25 hover:bg-[#0088CC]/40 border border-[#2AABEE]/35 text-[#2AABEE] text-[11px] font-bold transition-colors"
-                >
-                  <ExternalLink className="w-3 h-3" />
-                  <span>បើកមើលផ្ទាល់</span>
-                </button>
+                {showDirectWatchButtons && (
+                  <button
+                    type="button"
+                    onClick={handleGuardedExternalLaunch}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0088CC]/25 hover:bg-[#0088CC]/40 border border-[#2AABEE]/35 text-[#2AABEE] text-[11px] font-bold transition-colors"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>បើកមើលផ្ទាល់</span>
+                  </button>
+                )}
               </>
             )}
             <span className="font-mono text-[10px] text-slate-500 hidden sm:inline">

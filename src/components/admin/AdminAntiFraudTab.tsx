@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   Cpu,
   Download,
+  Eye,
+  EyeOff,
   Globe,
   Laptop,
   Lock,
@@ -78,6 +80,9 @@ export const AdminAntiFraudTab: React.FC<AdminAntiFraudTabProps> = ({
     ...DEFAULT_CONTENT_PROTECTION,
     ...(settings.contentProtection || {}),
   });
+  const [showDirectWatchButtons, setShowDirectWatchButtons] = useState<boolean>(
+    Boolean(settings.showDirectWatchButtons)
+  );
   const [savingConfig, setSavingConfig] = useState(false);
   const [savedConfigNotice, setSavedConfigNotice] = useState(false);
   const [savingProtection, setSavingProtection] = useState(false);
@@ -103,7 +108,8 @@ export const AdminAntiFraudTab: React.FC<AdminAntiFraudTabProps> = ({
       ...DEFAULT_CONTENT_PROTECTION,
       ...(settings.contentProtection || {}),
     });
-  }, [settings.contentProtection]);
+    setShowDirectWatchButtons(Boolean(settings.showDirectWatchButtons));
+  }, [settings.contentProtection, settings.showDirectWatchButtons]);
 
   const stats = useMemo(() => {
     const openCount = fraudAlerts.filter((a) => a.status === 'open').length;
@@ -207,6 +213,25 @@ export const AdminAntiFraudTab: React.FC<AdminAntiFraudTabProps> = ({
         ...settings,
         antiFraudConfig: config,
         contentProtection: protectionConfig,
+        showDirectWatchButtons,
+      });
+      setSavedProtectionNotice(true);
+      window.setTimeout(() => setSavedProtectionNotice(false), 3000);
+    } finally {
+      setSavingProtection(false);
+    }
+  };
+
+  const handleToggleDirectWatchNow = async () => {
+    const nextShow = !showDirectWatchButtons;
+    setShowDirectWatchButtons(nextShow);
+    setSavingProtection(true);
+    try {
+      await saveChannelSettings({
+        ...settings,
+        antiFraudConfig: config,
+        contentProtection: protectionConfig,
+        showDirectWatchButtons: nextShow,
       });
       setSavedProtectionNotice(true);
       window.setTimeout(() => setSavedProtectionNotice(false), 3000);
@@ -1106,6 +1131,45 @@ export const AdminAntiFraudTab: React.FC<AdminAntiFraudTabProps> = ({
                   </span>
                 </span>
               </label>
+
+              {/* Toggle Button to Hide / Show Direct-Watch Buttons */}
+              <div className="sm:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/5 dark:bg-[#0E1621]">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                    {showDirectWatchButtons ? (
+                      <Eye className="w-3.5 h-3.5 text-[#0088CC]" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5 text-emerald-500" />
+                    )}
+                    <span>បិទ/បើក លាក់ប៊ូតុង «បើកមើលផ្ទាល់» និង «បើកមើលវីដេអូផ្ទាល់»</span>
+                  </div>
+                  <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                    លាក់ទាំងប៊ូតុង «បើកមើលផ្ទាល់» និងរបារ «បើចុច Play លើទូរស័ព្ទមិនដើរ · បើកមើលវីដេអូផ្ទាល់» ក្នុងផ្ទាំងវីដេអូ។
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingProtection}
+                  onClick={() => void handleToggleDirectWatchNow()}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors disabled:opacity-60 ${
+                    showDirectWatchButtons
+                      ? 'bg-[#0088CC] hover:bg-[#0077B3] text-white'
+                      : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  }`}
+                >
+                  {showDirectWatchButtons ? (
+                    <>
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>កំពុងបង្ហាញ (ចុចដើម្បីលាក់)</span>
+                    </>
+                  ) : (
+                    <>
+                      <EyeOff className="w-3.5 h-3.5" />
+                      <span>កំពុងលាក់ ✓ (ចុចដើម្បីបង្ហាញ)</span>
+                    </>
+                  )}
+                </button>
+              </div>
 
               <div className="flex flex-col justify-between gap-2 p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]">
                 <div className="flex flex-wrap items-center justify-between gap-2">

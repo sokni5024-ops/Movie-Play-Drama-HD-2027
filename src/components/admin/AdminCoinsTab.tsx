@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Calendar,
   Check,
   CheckCircle2,
   Clock,
   Coins,
   Copy,
   CreditCard,
+  Dices,
   Eye,
   Film,
   Gift,
@@ -15,6 +17,7 @@ import {
   History,
   Minus,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Settings,
@@ -39,7 +42,19 @@ import {
 } from '../../lib/firestoreService';
 import { sanitizeImageSrc } from '../../lib/imageUtils';
 import { RECOMMENDED_COIN_TOPUP_PACKAGES } from '../../lib/seedData';
+import {
+  AD_REWARD_RECOMMENDED_PRESETS,
+  buildAdminRandomPreview,
+  DEFAULT_AD_REWARD_RANDOM_CONFIG,
+  formatCoinAmount,
+  parseCustomCoinValuesInput,
+  roundCoins,
+  sanitizeAdRewardRandomConfig,
+} from '../../lib/adRewardEngine';
 import type {
+  AdRewardLuckCurve,
+  AdRewardRandomConfig,
+  AdRewardScheduleMode,
   ChannelSettings,
   CoinTopUpPackage,
   CoinTopUpRequestItem,
@@ -59,38 +74,56 @@ interface AdminCoinsTabProps {
 
 const REWARD_PRESETS = [5, 10, 20, 50, 100];
 
-const AD_REWARD_ECONOMY_PRESETS = [
+const SCHEDULE_MODE_OPTIONS: Array<{
+  id: AdRewardScheduleMode;
+  label: string;
+  sub: string;
+  badge?: string;
+}> = [
+  {
+    id: 'daily_weekly',
+    label: 'Random ប្រចាំថ្ងៃ + អាទិត្យ',
+    sub: 'ប្តូររលកសំណាងស្វ័យប្រវត្តិទាំងថ្ងៃ និងអាទិត្យ',
+    badge: 'ណែនាំ',
+  },
+  {
+    id: 'daily',
+    label: 'Random ប្រចាំថ្ងៃ',
+    sub: 'ប្តូរសំណាងថ្មីជារៀងរាល់ថ្ងៃ (២៤ម៉ោង)',
+  },
+  {
+    id: 'weekly',
+    label: 'Random ប្រចាំអាទិត្យ',
+    sub: 'ប្តូរសំណាងថ្មីជារៀងរាល់សប្តាហ៍ (៧ថ្ងៃ)',
+  },
+  {
+    id: 'fixed',
+    label: 'ថេរធម្មតា (Fixed)',
+    sub: 'ទទួលចំនួនកាក់ថេរដូចគ្នាគ្រប់ Ads',
+  },
+];
+
+const LUCK_CURVE_OPTIONS: Array<{
+  id: AdRewardLuckCurve;
+  label: string;
+  desc: string;
+}> = [
   {
     id: 'conservative',
-    label: 'សន្សំសំចៃ (Conservative)',
-    desc: '+1 កាក់/Ads · 10 ដង/ថ្ងៃ · មើល 8s · សម្រាក 30s',
-    coinsPerClick: 1,
-    dailyLimit: 10,
-    minViewSeconds: 8,
-    cooldownSeconds: 30,
-    recommended: false,
+    label: 'សន្សំ (ចេញតូចច្រើន)',
+    desc: 'ភាគច្រើនចេញ 0.001–0.01 ហើយម្តងម្កាលចេញធំ',
   },
   {
     id: 'balanced',
-    label: 'ស្តង់ដារ (Balanced)',
-    desc: '+2 កាក់/Ads · 10 ដង/ថ្ងៃ · មើល 5s · សម្រាក 15s',
-    coinsPerClick: 2,
-    dailyLimit: 10,
-    minViewSeconds: 5,
-    cooldownSeconds: 15,
-    recommended: true,
+    label: 'កណ្តាល (Balanced)',
+    desc: 'លាយស្មើគ្នារវាងកាក់តូច កណ្តាល និងសំណាងធំ',
   },
   {
     id: 'generous',
-    label: 'រង្វាន់ខ្ពស់ (Generous Growth)',
-    desc: '+5 កាក់/Ads · 15 ដង/ថ្ងៃ · មើល 3s · សម្រាក 10s',
-    coinsPerClick: 5,
-    dailyLimit: 15,
-    minViewSeconds: 3,
-    cooldownSeconds: 10,
-    recommended: false,
+    label: 'សប្បុរស (High Luck)',
+    desc: 'ឱកាសចេញកាក់កណ្តាល និង Jackpot ខ្ពស់ជាងមុន',
   },
-] as const;
+];
 
 export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
   settings,
@@ -147,7 +180,18 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
       : RECOMMENDED_COIN_TOPUP_PACKAGES
   );
 
-  // Earn Coins from Ads Config
+  // Earn Coins from Ads Config (Fixed + Daily/Weekly Auto-Random)
+  const initialRandomCfg = useMemo<AdRewardRandomConfig>(
+    () =>
+      settings.adRewardRandomConfig
+        ? sanitizeAdRewardRandomConfig(
+            settings.adRewardRandomConfig,
+            Number(settings.adRewardCoinsPerClick ?? 2) || 2
+          )
+        : DEFAULT_AD_REWARD_RANDOM_CONFIG,
+    [settings.adRewardRandomConfig, settings.adRewardCoinsPerClick]
+  );
+
   const [adRewardEnabled, setAdRewardEnabled] = useState(settings.adRewardEnabled !== false);
   const [adRewardCoinsPerClick, setAdRewardCoinsPerClick] = useState(
     settings.adRewardCoinsPerClick ?? 2
@@ -158,6 +202,10 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
   );
   const [adRewardCooldownSeconds, setAdRewardCooldownSeconds] = useState(
     settings.adRewardCooldownSeconds ?? 15
+  );
+  const [adRandomConfig, setAdRandomConfig] = useState<AdRewardRandomConfig>(initialRandomCfg);
+  const [customPoolText, setCustomPoolText] = useState<string>(
+    initialRandomCfg.customValues.join(', ')
   );
 
   const [savingConfig, setSavingConfig] = useState(false);
@@ -192,7 +240,31 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
     setAdRewardDailyLimit(settings.adRewardDailyLimit ?? 10);
     setAdRewardMinViewSeconds(settings.adRewardMinViewSeconds ?? 5);
     setAdRewardCooldownSeconds(settings.adRewardCooldownSeconds ?? 15);
+    const syncedRandom = settings.adRewardRandomConfig
+      ? sanitizeAdRewardRandomConfig(
+          settings.adRewardRandomConfig,
+          Number(settings.adRewardCoinsPerClick ?? 2) || 2
+        )
+      : {
+          ...DEFAULT_AD_REWARD_RANDOM_CONFIG,
+          enabled: false,
+          scheduleMode: 'fixed' as const,
+          minCoins: roundCoins(Number(settings.adRewardCoinsPerClick ?? 2) || 2),
+          maxCoins: roundCoins(Number(settings.adRewardCoinsPerClick ?? 2) || 2),
+          customValues: [roundCoins(Number(settings.adRewardCoinsPerClick ?? 2) || 2)],
+        };
+    setAdRandomConfig(syncedRandom);
+    setCustomPoolText(syncedRandom.customValues.join(', '));
   }, [settings]);
+
+  const liveRandomPreview = useMemo(
+    () =>
+      buildAdminRandomPreview({
+        config: adRandomConfig,
+        fixedCoins: adRewardCoinsPerClick,
+      }),
+    [adRandomConfig, adRewardCoinsPerClick]
+  );
 
   const activeCoinLabel = (coinLabel || settings.coinLabel || 'កាក់មាស').trim() || 'កាក់មាស';
 
@@ -329,6 +401,22 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
           isRecommended: Boolean(p.isRecommended),
         }));
 
+      const parsedPool = parseCustomCoinValuesInput(customPoolText);
+      const isRandomActive = adRandomConfig.scheduleMode !== 'fixed';
+      const cleanedFixedCoins = roundCoins(
+        Math.max(0.001, Math.min(10000, Number(adRewardCoinsPerClick) || 0.001))
+      );
+      const sanitizedRandom = sanitizeAdRewardRandomConfig(
+        {
+          ...adRandomConfig,
+          enabled: isRandomActive,
+          minCoins: isRandomActive ? adRandomConfig.minCoins : cleanedFixedCoins,
+          maxCoins: isRandomActive ? adRandomConfig.maxCoins : cleanedFixedCoins,
+          customValues: isRandomActive ? parsedPool : [cleanedFixedCoins],
+        },
+        cleanedFixedCoins
+      );
+
       await saveChannelSettings({
         ...settings,
         referralEnabled,
@@ -342,14 +430,15 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
         coinTopUpPackages:
           cleanedPackages.length > 0 ? cleanedPackages : RECOMMENDED_COIN_TOPUP_PACKAGES,
         adRewardEnabled,
-        adRewardCoinsPerClick: Math.max(1, Math.min(10000, Math.floor(Number(adRewardCoinsPerClick) || 1))),
+        adRewardCoinsPerClick: isRandomActive ? sanitizedRandom.maxCoins : cleanedFixedCoins,
         adRewardDailyLimit: Math.max(1, Math.min(500, Math.floor(Number(adRewardDailyLimit) || 1))),
         adRewardMinViewSeconds: Math.max(0, Math.min(120, Math.floor(Number(adRewardMinViewSeconds) || 0))),
         adRewardCooldownSeconds: Math.max(0, Math.min(3600, Math.floor(Number(adRewardCooldownSeconds) || 0))),
+        adRewardRandomConfig: sanitizedRandom,
       });
       setConfigMsg({
         type: 'ok',
-        text: 'បានរក្សាទុកការកំណត់ Top-Up, រកកាក់ពី Ads និងរង្វាន់ណែនាំមិត្តភក្តិជោគជ័យ!',
+        text: 'បានរក្សាទុកការកំណត់ Top-Up, រកកាក់ពី Ads (Random ប្រចាំថ្ងៃ/អាទិត្យ) និងរង្វាន់ណែនាំមិត្តភក្តិជោគជ័យ!',
       });
     } catch (err) {
       setConfigMsg({
@@ -509,10 +598,10 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
             <Gift className="w-4 h-4 text-emerald-500" />
           </div>
           <div className="mt-2 text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400">
-            {stats.totalEarned.toLocaleString()}
+            {formatCoinAmount(stats.totalEarned)}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            នៅសល់ក្នុងកាបូប {stats.totalBalance.toLocaleString()} {activeCoinLabel}
+            នៅសល់ក្នុងកាបូប {formatCoinAmount(stats.totalBalance)} {activeCoinLabel}
           </div>
         </div>
 
@@ -522,7 +611,7 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
             <Sparkles className="w-4 h-4 text-purple-500" />
           </div>
           <div className="mt-2 text-2xl font-bold font-mono text-amber-600 dark:text-amber-400">
-            {stats.totalSpent.toLocaleString()}
+            {formatCoinAmount(stats.totalSpent)}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
             ដោះសោវីដេអូសរុប {stats.totalUnlocked.toLocaleString()} ដង
@@ -1190,8 +1279,8 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
             </div>
           </div>
 
-          {/* SECTION B: EARN GOLD COINS FROM WATCHING/CLICKING ADS */}
-          <div className="rounded-2xl border border-emerald-500/35 bg-white dark:bg-[#17212B] p-5 space-y-4">
+          {/* SECTION B: EARN GOLD COINS FROM WATCHING/CLICKING ADS (DAILY & WEEKLY AUTO-RANDOM) */}
+          <div className="rounded-2xl border border-emerald-500/35 bg-white dark:bg-[#17212B] p-5 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-white/10">
               <div>
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -1199,7 +1288,7 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
                   <span>២. ការកំណត់រកកាក់មាសតាមរយៈការចុចមើល Ads (Earn from Ads)</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  អនុញ្ញាតឱ្យ User ចុចមើល Ads / Sponsors / Promo Videos / DistroKid លើវេបសាយ ដើម្បីទទួល{activeCoinLabel} — អាចជ្រើសតាមការ Recommend ឬកំណត់ដោយសេរី។
+                  គាំទ្រប្រព័ន្ធ Random ប្រចាំថ្ងៃ និងប្រចាំអាទិត្យដោយស្វ័យប្រវត្តិ (ឧ. 0.001, 0.002, 0.003, 0.01, 0.02, 0.03, 0.04, 0.05...) ផ្តល់រង្វាន់ម្តងតិចម្តងច្រើនតាមសំណាង Ads និងគណនី User នីមួយៗ។
                 </p>
               </div>
               <label className="inline-flex items-center gap-2 cursor-pointer px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0E1621] text-xs font-semibold shrink-0">
@@ -1213,65 +1302,373 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
               </label>
             </div>
 
-            {/* 3 One-Click Recommended Presets */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {AD_REWARD_ECONOMY_PRESETS.map((preset) => {
-                const isMatched =
-                  adRewardCoinsPerClick === preset.coinsPerClick &&
-                  adRewardDailyLimit === preset.dailyLimit &&
-                  adRewardMinViewSeconds === preset.minViewSeconds &&
-                  adRewardCooldownSeconds === preset.cooldownSeconds;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => {
-                      setAdRewardCoinsPerClick(preset.coinsPerClick);
-                      setAdRewardDailyLimit(preset.dailyLimit);
-                      setAdRewardMinViewSeconds(preset.minViewSeconds);
-                      setAdRewardCooldownSeconds(preset.cooldownSeconds);
-                    }}
-                    className={`text-left p-3 rounded-xl border transition-colors ${
-                      isMatched
-                        ? 'border-emerald-500 bg-emerald-500/12'
-                        : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] hover:border-emerald-500/50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white">
-                        {preset.label}
-                      </span>
-                      {preset.recommended && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-white text-[10px] font-bold">
-                          Recommend
+            {/* 4 One-Click Recommended Presets */}
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                <Star className="w-3.5 h-3.5 text-amber-500" />
+                <span>ជ្រើសរើសកញ្ចប់ស្តង់ដាររហ័ស (One-Click Presets)</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {AD_REWARD_RECOMMENDED_PRESETS.map((preset) => {
+                  const isMatched =
+                    adRandomConfig.scheduleMode === preset.randomConfig.scheduleMode &&
+                    adRandomConfig.minCoins === preset.randomConfig.minCoins &&
+                    adRandomConfig.maxCoins === preset.randomConfig.maxCoins &&
+                    adRandomConfig.luckCurve === preset.randomConfig.luckCurve &&
+                    adRewardDailyLimit === preset.dailyLimit;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setAdRewardCoinsPerClick(preset.coinsPerClick);
+                        setAdRewardDailyLimit(preset.dailyLimit);
+                        setAdRewardMinViewSeconds(preset.minViewSeconds);
+                        setAdRewardCooldownSeconds(preset.cooldownSeconds);
+                        setAdRandomConfig({ ...preset.randomConfig });
+                        setCustomPoolText(preset.randomConfig.customValues.join(', '));
+                      }}
+                      className={`text-left p-3 rounded-xl border transition-colors ${
+                        isMatched
+                          ? 'border-emerald-500 bg-emerald-500/12'
+                          : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] hover:border-emerald-500/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white">
+                          {preset.label}
                         </span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                      {preset.desc}
-                    </p>
-                  </button>
-                );
-              })}
+                        {preset.recommended && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-white text-[10px] font-bold shrink-0">
+                            Recommend
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        {preset.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Free Custom Inputs for Ad Rewards */}
+            {/* Schedule Mode Selector: Daily+Weekly / Daily / Weekly / Fixed */}
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-emerald-500" />
+                <span>របៀបបង្វិលរង្វាន់ស្វ័យប្រវត្តិ (Random Rotation Schedule)</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                {SCHEDULE_MODE_OPTIONS.map((opt) => {
+                  const active = adRandomConfig.scheduleMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        setAdRandomConfig((prev) => ({
+                          ...prev,
+                          scheduleMode: opt.id,
+                          enabled: opt.id !== 'fixed',
+                        }))
+                      }
+                      className={`text-left p-2.5 rounded-xl border transition-colors ${
+                        active
+                          ? 'border-emerald-500 bg-emerald-500/15'
+                          : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] hover:border-emerald-500/40'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white">
+                          {opt.label}
+                        </span>
+                        {opt.badge && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[9px] font-bold">
+                            {opt.badge}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                        {opt.sub}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Random Range, Luck Curve & Custom Pool (when Random is Active) */}
+            {adRandomConfig.scheduleMode !== 'fixed' ? (
+              <div className="rounded-xl border border-emerald-500/25 bg-slate-50/80 dark:bg-[#0E1621]/90 p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                    <Dices className="w-4 h-4" />
+                    <span>កំណត់តម្លៃកាក់ Random តាមសំណាង (Micro &amp; Decimal Support)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAdRandomConfig((prev) => ({
+                        ...prev,
+                        randomSeed: Math.floor(100 + Math.random() * 999800),
+                      }))
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-200/80 dark:bg-white/10 hover:bg-emerald-500 hover:text-white text-[11px] font-bold text-slate-700 dark:text-slate-200 transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>សាកល្បង Random ថ្មី (Reseed)</span>
+                  </button>
+                </div>
+
+                {/* Min / Max Decimal Range */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1 text-xs">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      កាក់អប្បបរមា / Ads (Min Coins · ឧ. 0.001)
+                    </span>
+                    <input
+                      type="number"
+                      step="0.001"
+                      min={0.001}
+                      max={10000}
+                      value={adRandomConfig.minCoins}
+                      onChange={(e) => {
+                        const val = roundCoins(Math.max(0.001, Math.min(10000, Number(e.target.value) || 0.001)));
+                        setAdRandomConfig((prev) => ({
+                          ...prev,
+                          minCoins: val,
+                          maxCoins: Math.max(val, prev.maxCoins),
+                        }));
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-sm font-mono font-bold"
+                    />
+                  </label>
+
+                  <label className="space-y-1 text-xs">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      កាក់អតិបរមា / Ads (Max Coins · ឧ. 0.05)
+                    </span>
+                    <input
+                      type="number"
+                      step="0.001"
+                      min={0.001}
+                      max={10000}
+                      value={adRandomConfig.maxCoins}
+                      onChange={(e) => {
+                        const val = roundCoins(Math.max(0.001, Math.min(10000, Number(e.target.value) || 0.001)));
+                        setAdRandomConfig((prev) => ({
+                          ...prev,
+                          maxCoins: Math.max(prev.minCoins, val),
+                        }));
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-sm font-mono font-bold"
+                    />
+                  </label>
+                </div>
+
+                {/* Custom Value Pool Input + Chips */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      បញ្ជីកម្រិតកាក់ Random (បំបែកដោយក្បៀស `,` · ទុកទទេដើម្បីឱ្យប្រព័ន្ធបង្កើតស្វ័យប្រវត្តិ)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const standardPool = [0.001, 0.002, 0.003, 0.01, 0.02, 0.03, 0.04, 0.05];
+                        setCustomPoolText(standardPool.join(', '));
+                        setAdRandomConfig((prev) => ({
+                          ...prev,
+                          minCoins: 0.001,
+                          maxCoins: 0.05,
+                          customValues: standardPool,
+                        }));
+                      }}
+                      className="text-[11px] font-semibold text-[#0088CC] dark:text-[#2AABEE] hover:underline"
+                    >
+                      ដាក់តម្លៃស្តង់ដារ 0.001..0.05
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={customPoolText}
+                    onChange={(e) => {
+                      const nextText = e.target.value;
+                      setCustomPoolText(nextText);
+                      const parsed = parseCustomCoinValuesInput(nextText);
+                      if (parsed.length > 0) {
+                        setAdRandomConfig((prev) => ({
+                          ...prev,
+                          minCoins: parsed[0],
+                          maxCoins: parsed[parsed.length - 1],
+                          customValues: parsed,
+                        }));
+                      } else {
+                        setAdRandomConfig((prev) => ({ ...prev, customValues: [] }));
+                      }
+                    }}
+                    placeholder="0.001, 0.002, 0.003, 0.01, 0.02, 0.03, 0.04, 0.05"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-xs font-mono font-semibold text-slate-900 dark:text-white"
+                  />
+                  {liveRandomPreview.pool.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {liveRandomPreview.pool.map((v) => (
+                        <span
+                          key={v}
+                          className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-300"
+                        >
+                          +{formatCoinAmount(v)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Luck Curve Selector */}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    កម្រិតសំណាង &amp; ភាពញឹកញាប់ (Luck Curve)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {LUCK_CURVE_OPTIONS.map((curve) => {
+                      const active = adRandomConfig.luckCurve === curve.id;
+                      return (
+                        <button
+                          key={curve.id}
+                          type="button"
+                          onClick={() =>
+                            setAdRandomConfig((prev) => ({ ...prev, luckCurve: curve.id }))
+                          }
+                          className={`text-left p-2.5 rounded-xl border transition-colors ${
+                            active
+                              ? 'border-amber-500 bg-amber-500/12'
+                              : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] hover:border-amber-500/40'
+                          }`}
+                        >
+                          <div className="text-xs font-bold text-slate-900 dark:text-white">
+                            {curve.label}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            {curve.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Daily & Weekly Auto-Variance Checkboxes */}
+                <div className="flex flex-wrap gap-4 pt-1">
+                  {(adRandomConfig.scheduleMode === 'daily' ||
+                    adRandomConfig.scheduleMode === 'daily_weekly') && (
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={adRandomConfig.dailyVarianceEnabled}
+                        onChange={(e) =>
+                          setAdRandomConfig((prev) => ({
+                            ...prev,
+                            dailyVarianceEnabled: e.target.checked,
+                          }))
+                        }
+                        className="w-4 h-4 accent-emerald-500"
+                      />
+                      <span>រលកសំណាងប្រចាំថ្ងៃ (ថ្ងៃខ្លះចេញតិច ថ្ងៃខ្លះចេញច្រើន)</span>
+                    </label>
+                  )}
+                  {(adRandomConfig.scheduleMode === 'weekly' ||
+                    adRandomConfig.scheduleMode === 'daily_weekly') && (
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={adRandomConfig.weeklyBoostEnabled}
+                        onChange={(e) =>
+                          setAdRandomConfig((prev) => ({
+                            ...prev,
+                            weeklyBoostEnabled: e.target.checked,
+                          }))
+                        }
+                        className="w-4 h-4 accent-emerald-500"
+                      />
+                      <span>រលកសំណាងប្រចាំអាទិត្យ (ផ្លាស់ប្តូរស្វ័យប្រវត្តិរៀងរាល់សប្តាហ៍)</span>
+                    </label>
+                  )}
+                </div>
+
+                {/* Live Preview: Per-Ad & Per-User Random Output */}
+                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-slate-800 dark:text-slate-100">
+                      ឧទាហរណ៍លទ្ធផល Random ជាក់ស្តែង (ផ្សេងគ្នាតាម Ads និងគណនី User)
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold">
+                        ថ្ងៃ {liveRandomPreview.waves.dayKey}: {liveRandomPreview.waves.dayWaveLabelKh}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-[#0088CC]/15 text-[#0088CC] dark:text-[#2AABEE] font-semibold">
+                        សប្តាហ៍ {liveRandomPreview.waves.weekKey}: {liveRandomPreview.waves.weekWaveLabelKh}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-[11px]">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400">
+                          <th className="py-1.5 pr-2 font-semibold">ផ្ទាំង Ads</th>
+                          <th className="py-1.5 px-2 font-semibold">គណនី User A (សំណាង A)</th>
+                          <th className="py-1.5 pl-2 font-semibold">គណនី User B (សំណាង B)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/70 dark:divide-white/5">
+                        {liveRandomPreview.rows.map((row) => (
+                          <tr key={row.adLabel}>
+                            <td className="py-1.5 pr-2 font-medium text-slate-700 dark:text-slate-200">
+                              {row.adLabel}
+                            </td>
+                            <td className="py-1.5 px-2 font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                              +{formatCoinAmount(row.userA.amount)} {activeCoinLabel}{' '}
+                              <span className="font-sans font-normal text-[10px] text-slate-400">
+                                ({row.userA.tierLabelKh})
+                              </span>
+                            </td>
+                            <td className="py-1.5 pl-2 font-mono font-bold text-amber-600 dark:text-amber-400">
+                              +{formatCoinAmount(row.userB.amount)} {activeCoinLabel}{' '}
+                              <span className="font-sans font-normal text-[10px] text-slate-400">
+                                ({row.userB.tierLabelKh})
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Core Limits & Fixed Coins Inputs */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <label className="space-y-1 text-xs">
-                <span className="font-semibold text-slate-700 dark:text-slate-200">
-                  កាក់មាស / មើល Ads ១ ដង
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10000}
-                  value={adRewardCoinsPerClick}
-                  onChange={(e) =>
-                    setAdRewardCoinsPerClick(Math.max(1, Number(e.target.value) || 1))
-                  }
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-sm font-mono font-bold"
-                />
-              </label>
+              {adRandomConfig.scheduleMode === 'fixed' && (
+                <label className="space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    កាក់មាស / មើល Ads ១ ដង
+                  </span>
+                  <input
+                    type="number"
+                    step="0.001"
+                    min={0.001}
+                    max={10000}
+                    value={adRewardCoinsPerClick}
+                    onChange={(e) =>
+                      setAdRewardCoinsPerClick(
+                        roundCoins(Math.max(0.001, Math.min(10000, Number(e.target.value) || 0.001)))
+                      )
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-sm font-mono font-bold"
+                  />
+                </label>
+              )}
 
               <label className="space-y-1 text-xs">
                 <span className="font-semibold text-slate-700 dark:text-slate-200">
@@ -1321,11 +1718,29 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
             </div>
 
             <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
-              សង្ខេប៖ អ្នកប្រើម្នាក់អាចរកបានអតិបរមា{' '}
-              <strong className="font-mono">
-                +{(adRewardCoinsPerClick * adRewardDailyLimit).toLocaleString()} {activeCoinLabel}/ថ្ងៃ
-              </strong>{' '}
-              ({adRewardDailyLimit} Ads × {adRewardCoinsPerClick} {activeCoinLabel})។ Firestore Rules ផ្ទៀងផ្ទាត់តម្លៃនេះដោយស្វ័យប្រវត្តិដើម្បីការពារការបន្លំ។
+              {adRandomConfig.scheduleMode !== 'fixed' ? (
+                <>
+                  សង្ខេប Random៖ អ្នកប្រើម្នាក់អាចរកបានចន្លោះ{' '}
+                  <strong className="font-mono">
+                    +{formatCoinAmount(roundCoins(adRandomConfig.minCoins * adRewardDailyLimit))} ~ +
+                    {formatCoinAmount(roundCoins(adRandomConfig.maxCoins * adRewardDailyLimit))}{' '}
+                    {activeCoinLabel}/ថ្ងៃ
+                  </strong>{' '}
+                  ({adRewardDailyLimit} Ads × Random {formatCoinAmount(adRandomConfig.minCoins)}~
+                  {formatCoinAmount(adRandomConfig.maxCoins)} {activeCoinLabel})។ Firestore Rules
+                  ផ្ទៀងផ្ទាត់ដែនកំណត់ Min–Max និងចំនួនដងប្រចាំថ្ងៃដោយស្វ័យប្រវត្តិដើម្បីការពារការបន្លំ។
+                </>
+              ) : (
+                <>
+                  សង្ខេប៖ អ្នកប្រើម្នាក់អាចរកបានអតិបរមា{' '}
+                  <strong className="font-mono">
+                    +{formatCoinAmount(roundCoins(adRewardCoinsPerClick * adRewardDailyLimit))}{' '}
+                    {activeCoinLabel}/ថ្ងៃ
+                  </strong>{' '}
+                  ({adRewardDailyLimit} Ads × {formatCoinAmount(adRewardCoinsPerClick)} {activeCoinLabel})។
+                  Firestore Rules ផ្ទៀងផ្ទាត់តម្លៃនេះដោយស្វ័យប្រវត្តិដើម្បីការពារការបន្លំ។
+                </>
+              )}
             </div>
           </div>
 
@@ -1545,10 +1960,10 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
                               ណែនាំបាន: <strong className="text-slate-800 dark:text-slate-200">{wallet.referralCount || 0}</strong> នាក់
                             </span>
                             <span>
-                              រកបានសរុប: <strong className="text-emerald-600 dark:text-emerald-400">+{wallet.totalEarned || 0}</strong>
+                              រកបានសរុប: <strong className="text-emerald-600 dark:text-emerald-400">+{formatCoinAmount(wallet.totalEarned || 0)}</strong>
                             </span>
                             <span>
-                              បានចំណាយ: <strong className="text-rose-500">-{wallet.totalSpent || 0}</strong>
+                              បានចំណាយ: <strong className="text-rose-500">-{formatCoinAmount(wallet.totalSpent || 0)}</strong>
                             </span>
                             <span>
                               វីដេអូដោះសោ: <strong className="text-slate-800 dark:text-slate-200">{wallet.unlockedItems?.length || 0}</strong>
@@ -1561,7 +1976,7 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
                           <div className="text-right">
                             <div className="text-base font-mono font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1">
                               <Coins className="w-4 h-4" />
-                              <span>{(wallet.balance || 0).toLocaleString()}</span>
+                              <span>{formatCoinAmount(wallet.balance || 0)}</span>
                             </div>
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">
                               {activeCoinLabel}
@@ -1666,7 +2081,7 @@ export const AdminCoinsTab: React.FC<AdminCoinsTabProps> = ({
                                               : 'text-rose-500'
                                           }`}
                                         >
-                                          {isPositive ? `+${tx.amount}` : tx.amount}
+                                          {isPositive ? `+${formatCoinAmount(tx.amount)}` : formatCoinAmount(tx.amount)}
                                         </span>
                                         <span className="text-[10px] text-slate-400">
                                           {formatRelativeDate(tx.createdAtMs)}

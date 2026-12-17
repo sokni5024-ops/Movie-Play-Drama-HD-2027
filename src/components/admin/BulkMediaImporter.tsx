@@ -1,14 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  Check,
   CheckCircle2,
   ClipboardPaste,
   FileText,
   FolderSearch,
   FolderUp,
   Image as ImageIcon,
+  ImagePlus,
   Link2,
   Loader2,
+  Lock,
   Sparkles,
   Trash2,
   X,
@@ -16,8 +19,10 @@ import {
 import {
   extractFromLocalFolderFiles,
   extractFromRarFile,
+  extractFromSelectedImages,
   extractFromTextFile,
   extractFromZipFile,
+  extractImageLinksAndFoldersFromText,
   extractUrlsFromText,
   scanCloudFolderForBanners,
 } from '../../lib/archiveExtractor';
@@ -63,7 +68,8 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
     kind === 'ads' ? 'Visit Now' : 'Official Channel Sponsor'
   );
   const [inFeedInterval, setInFeedInterval] = useState(3);
-  const [requiresHumanVerify, setRequiresHumanVerify] = useState(false);
+  // Locked ON (✓) so every Ad always runs with Human Verify protection active
+  const requiresHumanVerify = true;
 
   const [pasteLinksText, setPasteLinksText] = useState('');
   const [cloudFolderUrl, setCloudFolderUrl] = useState('');
@@ -76,6 +82,7 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
 
   const didMountRef = useRef(false);
   const txtInputRef = useRef<HTMLInputElement>(null);
+  const imageFilesInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const archiveInputRef = useRef<HTMLInputElement>(null);
 
@@ -150,6 +157,35 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
     );
   };
 
+  // Auto-extract pasted links even when Android/mobile keyboards insert text via onChange instead of onPaste
+  useEffect(() => {
+    if (!pasteLinksText.trim()) return;
+    const links = extractUrlsFromText(pasteLinksText);
+    if (links.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      const latestLinks = extractUrlsFromText(pasteLinksText);
+      if (latestLinks.length === 0) return;
+      setError(null);
+      mergeMedia([], latestLinks, 'Auto-Paste Links (Unlimited)');
+      setPasteLinksText('');
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pasteLinksText]);
+
+  const handleLinksPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = e.clipboardData?.getData('text') || '';
+    const links = extractUrlsFromText(pasted);
+    if (links.length > 0) {
+      e.preventDefault();
+      setError(null);
+      mergeMedia([], links, 'Auto-Paste Links (Unlimited)');
+      setPasteLinksText('');
+    }
+  };
+
   const handleAddPastedLinks = () => {
     const links = extractUrlsFromText(pasteLinksText);
     if (links.length === 0) {
@@ -181,6 +217,26 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
     }
   };
 
+  const handleUploadSelectedImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setError(null);
+    setBusyMessage(`កំពុងបង្ហាប់ និងបញ្ចូលរូបភាព (${files.length} រូប · Unlimited)...`);
+    try {
+      const res = await extractFromSelectedImages(files);
+      if (res.images.length === 0) {
+        setError('រកមិនឃើញឯកសាររូបភាព (.jpg, .png, .webp, .gif) ដែលអាចបញ្ចូលបានទេ។');
+      } else {
+        mergeMedia(res.images, res.links, res.sourceLabel, res.imageNames);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'មិនអាចបញ្ចូលរូបភាពបានទេ។');
+    } finally {
+      setBusyMessage(null);
+      e.target.value = '';
+    }
+  };
+
   const handleUploadLocalFolder = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -197,20 +253,39 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
     }
   };
 
+  const handleImageLinkPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = e.clipboardData?.getData('text') || '';
+    if (!pasted.trim()) return;
+    const parsed = extractImageLinksAndFoldersFromText(pasted);
+    if (parsed.directImages.length > 0 && parsed.folderUrls.length === 0) {
+      e.preventDefault();
+      setError(null);
+      mergeMedia(
+        parsed.directImages,
+        [],
+        `Auto-Paste Image Link (${parsed.directImages.length} រូប)`,
+        parsed.directImageNames
+      );
+      setCloudFolderUrl('');
+    }
+  };
+
   const handleScanCloudFolder = async () => {
     if (!cloudFolderUrl.trim()) return;
     setError(null);
-    setBusyMessage('កំពុងស្កេនរូបភាពពី Google Drive / TeraBox Folder...');
+    setBusyMessage('កំពុងពិនិត្យ និងបញ្ចូលតំណរូបភាព / Cloud Folder...');
     try {
       const res = await scanCloudFolderForBanners(cloudFolderUrl);
       if (res.images.length === 0) {
-        setError('រកមិនឃើញរូបភាពក្នុង Folder នេះទេ។ សូមប្រាកដថា Folder ជា Public និងមានឯកសារ .jpg/.png/.webp/.gif។');
+        setError(
+          'រកមិនឃើញរូបភាពទេ។ សូម Paste តំណរូបភាពផ្ទាល់ (.jpg/.png/.webp/.gif) ឬ Google Drive Image Link ឬប្រើប៊ូតុង Upload រូបភាព (Unlimited)។'
+        );
       } else {
         mergeMedia(res.images, res.links, res.sourceLabel, res.imageNames);
         setCloudFolderUrl('');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'មិនអាចស្កេន Cloud Folder បានទេ។');
+      setError(err instanceof Error ? err.message : 'មិនអាចទាញយកតំណរូបភាពបានទេ។');
     } finally {
       setBusyMessage(null);
     }
@@ -378,21 +453,23 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
   };
 
   return (
-    <div className="rounded-2xl border border-emerald-500/40 bg-white dark:bg-[#17212B] p-4 sm:p-5 space-y-4">
+    <div className="rounded-2xl border border-emerald-500/40 bg-white dark:bg-[#17212B] p-4 sm:p-5 space-y-4 overflow-hidden">
       <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-white/10 pb-3">
-        <div>
+        <div className="min-w-0">
           <h4 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <Archive className="w-4 h-4 text-emerald-500" />
-            Bulk Import {kind === 'ads' ? 'Ads' : 'Sponsors'} (Unlimited Links · .txt · Folder · Drive/TeraBox · ZIP / WinRAR)
+            <Archive className="w-4 h-4 text-emerald-500 shrink-0" />
+            <span>
+              Bulk Import {kind === 'ads' ? 'Ads' : 'Sponsors'} (Unlimited Links &amp; Images · .txt · Folder · ZIP/WinRAR)
+            </span>
           </h4>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            បញ្ចូលតំណ Link មិនកំណត់ និងរូបភាព Banner ច្រើនក្នុងពេលតែមួយ ដើម្បីឱ្យប្រព័ន្ធប្តូររូបភាព &amp; Random Link ស្វ័យប្រវត្តិរៀងរាល់ 5 នាទី!
+            Paste តំណ Link មិនកំណត់ចូលភ្លាម បន្ថែមចូលបញ្ជីស្វ័យប្រវត្តិ និង Upload រូបភាព ១ ឬ ច្រើនមិនកំណត់ ដើម្បីឱ្យប្រព័ន្ធប្តូររូបភាព &amp; Random Link ស្វ័យប្រវត្តិ!
           </p>
         </div>
         <button
           type="button"
           onClick={onCancel}
-          className="p-1.5 text-slate-400 hover:text-slate-900 dark:hover:text-white"
+          className="p-1.5 text-slate-400 hover:text-slate-900 dark:hover:text-white shrink-0"
         >
           <X className="w-4 h-4" />
         </button>
@@ -503,23 +580,29 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
         )}
       </div>
 
-      {/* 5 Import Sources Grid */}
+      {/* Import Sources Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-        {/* Source 1 & 2: Paste Unlimited Links + Upload .txt */}
-        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
+        {/* Source 1: Auto-Paste Unlimited Links + Upload .txt */}
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] space-y-2.5 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold text-slate-800 dark:text-white inline-flex items-center gap-1.5">
-              <ClipboardPaste className="w-3.5 h-3.5 text-[#0088CC]" />
-              ១. Paste តំណ Link មិនកំណត់ ឬ Upload ឯកសារ .txt
+              <ClipboardPaste className="w-3.5 h-3.5 text-[#0088CC] shrink-0" />
+              <span>១. Paste តំណ Link មិនកំណត់ ឬ Upload .txt</span>
             </span>
-            <button
-              type="button"
-              onClick={() => txtInputRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10 text-[11px] font-semibold hover:border-[#0088CC]"
-            >
-              <FileText className="w-3.5 h-3.5 text-emerald-500" />
-              Upload .txt / .csv
-            </button>
+            <div className="flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                <Sparkles className="w-3 h-3" />
+                Auto-Add ស្វ័យប្រវត្តិ
+              </span>
+              <button
+                type="button"
+                onClick={() => txtInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10 text-[11px] font-semibold hover:border-[#0088CC]"
+              >
+                <FileText className="w-3.5 h-3.5 text-emerald-500" />
+                Upload .txt
+              </button>
+            </div>
             <input
               ref={txtInputRef}
               type="file"
@@ -529,30 +612,52 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
               className="hidden"
             />
           </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            គ្រាន់តែ Paste តំណ Link ចូលប្រអប់ខាងក្រោម ប្រព័ន្ធនឹងបន្ថែមចូលបញ្ជីដោយស្វ័យប្រវត្តិភ្លាមៗ (Unlimited · ដាក់ប៉ុន្មានក៏បាន)។
+          </p>
           <textarea
             rows={3}
             value={pasteLinksText}
+            onPaste={handleLinksPaste}
             onChange={(e) => setPasteLinksText(e.target.value)}
-            placeholder={`Paste តំណ Link Ads ឬ Sponsor ជាច្រើនជួរ (មិនកំណត់ចំនួន):\nhttps://example-ad-1.com\nhttps://example-ad-2.com`}
+            placeholder={`Paste តំណ Link ១ ឬ ច្រើនជួរ (មិនកំណត់ចំនួន · បន្ថែមស្វ័យប្រវត្តិ):\nhttps://example-ad-1.com\nhttps://example-ad-2.com`}
             className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B]"
           />
           <button
             type="button"
             onClick={handleAddPastedLinks}
-            className="px-3 py-1.5 rounded-lg bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-semibold"
+            className="w-full sm:w-auto px-3 py-1.5 rounded-lg bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-semibold"
           >
             + បន្ថែមតំណដែលបាន Paste ទៅក្នុងបញ្ជី
           </button>
         </div>
 
-        {/* Source 3, 4 & 5: Local Image Folder + Drive/TeraBox Folder + ZIP/WinRAR Archive */}
-        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] space-y-3">
+        {/* Source 2: Unlimited Images Upload (1 or Many) + Local Folder + ZIP/RAR + Direct Image Links / Cloud Folder */}
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] space-y-3 min-w-0">
           <div className="text-xs font-bold text-slate-800 dark:text-white inline-flex items-center gap-1.5">
-            <ImageIcon className="w-3.5 h-3.5 text-emerald-500" />
-            ២. បញ្ចូលរូបភាព Banner (Folder ក្នុងម៉ាស៊ីន · ZIP/WinRAR · Drive/TeraBox)
+            <ImageIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            <span>២. បញ្ចូលរូបភាព Banner (១ ឬ ច្រើន Unlimited · Folder · ZIP/RAR · Link រូបភាព)</span>
           </div>
 
           <div className="flex flex-wrap gap-2">
+            {/* Primary Unlimited 1-or-Many Image Upload */}
+            <button
+              type="button"
+              onClick={() => imageFilesInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              Upload រូបភាព (១ ឬ ច្រើន · Unlimited)
+            </button>
+            <input
+              ref={imageFilesInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={(e) => void handleUploadSelectedImages(e)}
+              className="hidden"
+            />
+
             <button
               type="button"
               onClick={() => folderInputRef.current?.click()}
@@ -587,22 +692,23 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
             />
           </div>
 
-          <div className="flex gap-2">
-            <input
-              type="url"
+          <div className="space-y-2">
+            <textarea
+              rows={2}
               value={cloudFolderUrl}
+              onPaste={handleImageLinkPaste}
               onChange={(e) => setCloudFolderUrl(e.target.value)}
-              placeholder="Paste Google Drive ឬ TeraBox Folder Link រូបភាព..."
-              className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B]"
+              placeholder={`Paste តំណរូបភាពផ្ទាល់ (.jpg/.png/.webp/.gif) ១ ឬ ច្រើនជួរ, Google Drive Image Link ឬ Folder Link...`}
+              className="w-full min-w-0 px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B]"
             />
             <button
               type="button"
               disabled={!cloudFolderUrl.trim() || Boolean(busyMessage)}
               onClick={() => void handleScanCloudFolder()}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap disabled:opacity-50"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap disabled:opacity-50"
             >
               <FolderSearch className="w-3.5 h-3.5" />
-              Scan Folder
+              បន្ថែមរូបពី Link / Scan Folder
             </button>
           </div>
         </div>
@@ -666,22 +772,22 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
 
         {busyMessage && (
           <div className="flex items-center gap-2 text-xs text-[#0088CC] dark:text-[#2AABEE] font-semibold">
-            <Loader2 className="w-4 h-4 animate-spin" />
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
             <span>{busyMessage}</span>
           </div>
         )}
         {statusNote && !busyMessage && (
           <div className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
-            <CheckCircle2 className="w-4 h-4" />
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{statusNote}</span>
           </div>
         )}
-        {error && <p className="text-xs text-rose-500 font-medium">{error}</p>}
+        {error && <p className="text-xs text-rose-500 font-medium leading-relaxed">{error}</p>}
       </div>
 
       {/* Options & Save */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <div className="flex flex-wrap items-center gap-4 text-xs">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
+        <div className="flex flex-wrap items-center gap-3 text-xs">
           {placement === 'in_feed' && (
             <label className="inline-flex items-center gap-1.5">
               <span>បង្ហាញរៀងរាល់</span>
@@ -697,19 +803,20 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
             </label>
           )}
           {kind === 'ads' && (
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={requiresHumanVerify}
-                onChange={(e) => setRequiresHumanVerify(e.target.checked)}
-                className="accent-amber-500"
-              />
+            <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 font-semibold select-none">
+              <span className="w-4 h-4 rounded bg-emerald-500 text-white inline-flex items-center justify-center shrink-0">
+                <Check className="w-3 h-3 stroke-[3]" />
+              </span>
               <span>មានផ្ទាំង Verify you are human</span>
-            </label>
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 text-[10px] font-bold">
+                <Lock className="w-2.5 h-2.5" />
+                Lock ✓ 10s
+              </span>
+            </div>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onCancel}
@@ -721,7 +828,7 @@ export const BulkMediaImporter: React.FC<BulkMediaImporterProps> = ({
             type="button"
             disabled={Boolean(busyMessage)}
             onClick={() => void handleSaveBulkToFirestore()}
-            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 shadow-sm"
+            className="flex-1 sm:flex-none px-4 sm:px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 shadow-sm"
           >
             រក្សាទុកចូលប្រព័ន្ធ Auto-Rotate ({collectedBanners.length} រូប · {collectedLinks.length} Links)
           </button>

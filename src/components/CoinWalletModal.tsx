@@ -8,6 +8,7 @@ import {
   Coins,
   Copy,
   CreditCard,
+  Dices,
   Disc3,
   ExternalLink,
   Film,
@@ -44,6 +45,7 @@ import {
 import { sanitizeExternalUrl, sanitizeImageSrc } from '../lib/imageUtils';
 import { getTodayDateKey } from '../lib/quotaGuard';
 import { RECOMMENDED_COIN_TOPUP_PACKAGES } from '../lib/seedData';
+import { formatCoinAmount, getAdRewardDisplayMeta } from '../lib/adRewardEngine';
 import { isItemScheduledNow } from './AdCreativeSlot';
 import { ImageSourceInput } from './ImageSourceInput';
 import { SocialInviteShareBar } from './SocialInviteShareBar';
@@ -168,9 +170,10 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
     return raw.filter((p) => p && p.coins > 0);
   }, [settings.coinTopUpPackages]);
 
-  // Ad Reward settings
+  // Ad Reward settings (Fixed or Daily/Weekly Auto-Random)
   const adRewardEnabled = settings.adRewardEnabled !== false;
-  const adRewardPerClick = Math.max(1, Math.floor(Number(settings.adRewardCoinsPerClick ?? 2) || 2));
+  const adRewardMeta = useMemo(() => getAdRewardDisplayMeta(settings), [settings]);
+  const adRewardPerClick = adRewardMeta.fixedCoins;
   const adRewardDailyLimit = Math.max(1, Math.floor(Number(settings.adRewardDailyLimit ?? 10) || 10));
   const adRewardCooldownSec = Math.max(0, Math.floor(Number(settings.adRewardCooldownSeconds ?? 15) || 0));
   const adRewardMinViewSec = Math.max(0, Math.floor(Number(settings.adRewardMinViewSeconds ?? 5) || 0));
@@ -358,7 +361,7 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
       onWalletCodeChange(found.walletCode, found);
       setRestoreInput('');
       setRestoreSuccess(
-        `Restored wallet ${found.walletCode} (${found.balance.toLocaleString()} ${coinLabel})!`
+        `Restored wallet ${found.walletCode} (${formatCoinAmount(found.balance)} ${coinLabel})!`
       );
     } catch {
       setRestoreError('Could not restore wallet right now. Please try again.');
@@ -450,10 +453,11 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
         throw new Error('មិនអាចភ្ជាប់កាបូបកាក់មាសបានទេ។ សូមពិនិត្យអ៊ីនធឺណិតរបស់អ្នក។');
       }
 
-      const updated = await claimAdRewardCoins({
+      const { wallet: updated, roll } = await claimAdRewardCoins({
         wallet: currentWallet,
         settings,
         adTitle: mission.title,
+        adId: mission.id,
       });
       setLastAdRewardMs(Date.now());
       setClockMs(Date.now());
@@ -461,7 +465,9 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
       setActiveMissionId(null);
       setAdRewardFeedback({
         type: 'ok',
-        text: `អបអរសាទរ! អ្នកទទួលបាន +${adRewardPerClick} ${coinLabel} ពីការមើល "${mission.title}" ជោគជ័យ!`,
+        text: roll.isRandom
+          ? `🎉 ${roll.tierLabelKh} — អ្នកទទួលបាន +${formatCoinAmount(roll.amount)} ${coinLabel} ពីការមើល "${mission.title}"!`
+          : `អបអរសាទរ! អ្នកទទួលបាន +${formatCoinAmount(roll.amount)} ${coinLabel} ពីការមើល "${mission.title}" ជោគជ័យ!`,
       });
     } catch (err) {
       setAdRewardFeedback({
@@ -542,7 +548,7 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                 </div>
                 <div className="mt-1 flex items-baseline gap-2">
                   <span className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                    {balance.toLocaleString()}
+                    {formatCoinAmount(balance)}
                   </span>
                   <span className="text-sm font-semibold text-amber-700 dark:text-amber-400">
                     {coinLabel}
@@ -564,13 +570,13 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
               <div className="rounded-xl bg-white/75 dark:bg-[#0E1621]/70 p-2.5">
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">ទទួលបានសរុប</div>
                 <div className="text-sm font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
-                  +{totalEarned.toLocaleString()}
+                  +{formatCoinAmount(totalEarned)}
                 </div>
               </div>
               <div className="rounded-xl bg-white/75 dark:bg-[#0E1621]/70 p-2.5">
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">បានប្រើសរុប</div>
                 <div className="text-sm font-bold font-mono tabular-nums text-rose-500 mt-0.5">
-                  -{totalSpent.toLocaleString()}
+                  -{formatCoinAmount(totalSpent)}
                 </div>
               </div>
             </div>
@@ -993,12 +999,35 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                         រក{coinLabel}ឥតគិតថ្លៃដោយការចុចមើល Ads លើវេបសាយ
                       </h3>
                       <p className="text-xs text-slate-600 dark:text-slate-300">
-                        ចុចមើលផ្ទាំង Ads ខាងក្រោម ១ ដង ទទួលបាន{' '}
-                        <strong className="font-mono text-emerald-700 dark:text-emerald-300">
-                          +{adRewardPerClick} {coinLabel}
-                        </strong>{' '}
-                        (អតិបរមា {adRewardDailyLimit} ដង/ថ្ងៃ)
+                        {adRewardMeta.isRandom ? (
+                          <>
+                            ចុចមើលផ្ទាំង Ads ខាងក្រោម ១ ដង ទទួលបានរង្វាន់ Random{' '}
+                            <strong className="font-mono text-emerald-700 dark:text-emerald-300">
+                              {adRewardMeta.rangeLabel} {coinLabel}
+                            </strong>{' '}
+                            ({adRewardMeta.scheduleLabelKh} · អតិបរមា {adRewardDailyLimit} ដង/ថ្ងៃ)
+                          </>
+                        ) : (
+                          <>
+                            ចុចមើលផ្ទាំង Ads ខាងក្រោម ១ ដង ទទួលបាន{' '}
+                            <strong className="font-mono text-emerald-700 dark:text-emerald-300">
+                              +{formatCoinAmount(adRewardPerClick)} {coinLabel}
+                            </strong>{' '}
+                            (អតិបរមា {adRewardDailyLimit} ដង/ថ្ងៃ)
+                          </>
+                        )}
                       </p>
+                      {adRewardMeta.isRandom && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/80 dark:bg-[#0E1621] text-emerald-700 dark:text-emerald-300 font-semibold">
+                            <Dices className="w-3 h-3" />
+                            Ads នីមួយៗ និងគណនីនីមួយៗ ទទួលរង្វាន់ខុសគ្នាតាមសំណាង
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 font-semibold">
+                            {adRewardMeta.dayWaveLabelKh}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="px-3 py-1.5 rounded-xl bg-white/85 dark:bg-[#0E1621]/85 border border-emerald-500/30 font-mono text-xs font-bold text-emerald-700 dark:text-emerald-300 self-start sm:self-auto shrink-0">
@@ -1019,7 +1048,11 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
                   <span>
                     របៀបរកកាក់៖ ចុច <strong>«មើល Ads»</strong> → រង់ចាំ {adRewardMinViewSec}s → ចុច{' '}
-                    <strong>«ទទួល +{adRewardPerClick} {coinLabel}»</strong>
+                    <strong>
+                      {adRewardMeta.isRandom
+                        ? `«បើកសំណាង Random ${coinLabel}»`
+                        : `«ទទួល +${formatCoinAmount(adRewardPerClick)} ${coinLabel}»`}
+                    </strong>
                   </span>
                   {cooldownRemainingSec > 0 && !dailyLimitReached && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-800 dark:text-amber-300 font-mono font-bold">
@@ -1109,7 +1142,7 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                                 {mission.badge}
                               </span>
                               <span className="text-emerald-600 dark:text-emerald-400 font-mono">
-                                +{adRewardPerClick} {coinLabel}
+                                {adRewardMeta.shortBadge} {coinLabel}
                               </span>
                             </div>
                             <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
@@ -1129,12 +1162,18 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                               onClick={() => void handleClaimAdMission(mission)}
                               className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-md transition-colors disabled:opacity-50"
                             >
-                              <Coins className="w-4 h-4" />
+                              {adRewardMeta.isRandom ? (
+                                <Dices className="w-4 h-4" />
+                              ) : (
+                                <Coins className="w-4 h-4" />
+                              )}
                               {isClaiming
                                 ? 'កំពុងបញ្ចូល...'
                                 : cooldownRemainingSec > 0
                                 ? `រង់ចាំ ${cooldownRemainingSec}s`
-                                : `ទទួល +${adRewardPerClick} ${coinLabel}`}
+                                : adRewardMeta.isRandom
+                                ? `បើកសំណាង ${coinLabel}`
+                                : `ទទួល +${formatCoinAmount(adRewardPerClick)} ${coinLabel}`}
                             </button>
                           ) : isActiveMission ? (
                             <button
@@ -1377,7 +1416,7 @@ export const CoinWalletModal: React.FC<CoinWalletModalProps> = ({
                                 : 'text-rose-500'
                             }`}
                           >
-                            {isPositive ? `+${tx.amount}` : tx.amount} {coinLabel}
+                            {isPositive ? `+${formatCoinAmount(tx.amount)}` : formatCoinAmount(tx.amount)} {coinLabel}
                           </div>
                         </div>
                       );

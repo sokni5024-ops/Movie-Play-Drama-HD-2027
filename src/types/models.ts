@@ -432,6 +432,7 @@ export interface ChannelSettings {
   adRewardDailyLimit?: number;
   adRewardCooldownSeconds?: number;
   adRewardMinViewSeconds?: number;
+  adRewardRandomConfig?: AdRewardRandomConfig;
   antiFraudConfig?: AntiFraudConfig;
   contentProtection?: ContentProtectionConfig;
   adRotationConfig?: AdRotationConfig;
@@ -440,7 +441,23 @@ export interface ChannelSettings {
   communityReviewMinutes?: number;
   annualSubscriptionDiscount?: AnnualSubscriptionDiscountConfig;
   annualCoinGiveaway?: AnnualCoinGiveawayConfig;
+  showDirectWatchButtons?: boolean;
   updatedAt?: Timestamp | number | string;
+}
+
+export type AdRewardScheduleMode = 'fixed' | 'daily' | 'weekly' | 'daily_weekly';
+export type AdRewardLuckCurve = 'conservative' | 'balanced' | 'generous';
+
+export interface AdRewardRandomConfig {
+  enabled: boolean;
+  scheduleMode: AdRewardScheduleMode;
+  minCoins: number;
+  maxCoins: number;
+  luckCurve: AdRewardLuckCurve;
+  customValues: number[];
+  dailyVarianceEnabled: boolean;
+  weeklyBoostEnabled: boolean;
+  randomSeed: number;
 }
 
 export type CoinTransactionType =
