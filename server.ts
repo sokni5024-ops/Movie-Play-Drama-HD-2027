@@ -1201,6 +1201,281 @@ async function startServer() {
     }
   );
 
+  // ==================== BUILT-IN LIVE VIDEO DOWNLOADER API (DOUYIN / TIKTOK) ====================
+  const ALLOWED_DOWNLOADER_SOURCE_HOSTS = new Set([
+    'v.douyin.com',
+    'www.douyin.com',
+    'douyin.com',
+    'iesdouyin.com',
+    'm.douyin.com',
+    'vt.tiktok.com',
+    'vm.tiktok.com',
+    'www.tiktok.com',
+    'tiktok.com',
+    'm.tiktok.com',
+  ]);
+
+  const isAllowedDownloaderMediaHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase();
+    return (
+      h === 'tikwm.com' ||
+      h.endsWith('.tikwm.com') ||
+      h.endsWith('.tiktokcdn.com') ||
+      h.endsWith('.tiktokcdn-us.com') ||
+      h.endsWith('.tiktokv.com') ||
+      h.endsWith('.tiktokv.us') ||
+      h.endsWith('.douyinvod.com') ||
+      h.endsWith('.douyinpic.com') ||
+      h.endsWith('.byteoversea.com') ||
+      h.endsWith('.ibytedtos.com') ||
+      h.endsWith('.ibyteimg.com') ||
+      h.endsWith('.byteimg.com') ||
+      h.endsWith('.pstatp.com') ||
+      h.endsWith('.zjcdn.com') ||
+      h.endsWith('.snssdk.com') ||
+      h.endsWith('.amemv.com') ||
+      h.endsWith('.musical.ly')
+    );
+  };
+
+  const sanitizeHttpsUrl = (raw: unknown): string => {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    const candidate = trimmed.startsWith('/') ? `https://www.tikwm.com${trimmed}` : trimmed;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'https:') return '';
+      return parsed.toString();
+    } catch {
+      return '';
+    }
+  };
+
+  app.post('/api/downloader/resolve', express.json({ limit: '16kb' }), async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 1000) {
+      res.status(400).json({ ok: false, error: 'តំណវីដេអូមិនត្រឹមត្រូវទេ។' });
+      return;
+    }
+
+    let parsedSource: URL;
+    try {
+      parsedSource = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ ok: false, error: 'ទម្រង់តំណ URL មិនត្រឹមត្រូវទេ។' });
+      return;
+    }
+
+    if (
+      parsedSource.protocol !== 'https:' ||
+      !ALLOWED_DOWNLOADER_SOURCE_HOSTS.has(parsedSource.hostname.toLowerCase())
+    ) {
+      res.status(400).json({
+        ok: false,
+        error: 'គាំទ្រតែតំណ Douyin និង TikTok ផ្លូវការប៉ុណ្ណោះ។',
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    try {
+      const formBody = new URLSearchParams({
+        url: parsedSource.toString(),
+        hd: '1',
+      });
+      const upstream = await fetch('https://www.tikwm.com/api/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          Accept: 'application/json',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        },
+        body: formBody.toString(),
+        signal: controller.signal,
+      });
+
+      if (!upstream.ok) {
+        res.status(502).json({
+          ok: false,
+          error: `មិនអាចភ្ជាប់ម៉ាស៊ីនទាញយកបានទេ (HTTP ${upstream.status})។`,
+        });
+        return;
+      }
+
+      const payload = (await upstream.json()) as {
+        code?: number;
+        msg?: string;
+        data?: {
+          id?: string;
+          title?: string;
+          cover?: string;
+          origin_cover?: string;
+          duration?: number;
+          play?: string;
+          hdplay?: string;
+          wmplay?: string;
+          size?: number;
+          hd_size?: number;
+          music?: string;
+          author?: { nickname?: string; unique_id?: string; avatar?: string };
+        };
+      };
+
+      if (payload.code !== 0 || !payload.data) {
+        res.status(422).json({
+          ok: false,
+          error: payload.msg || 'មិនអាចស្វែងរកវីដេអូគ្មាន Logo ពីតំណនេះបានទេ។',
+        });
+        return;
+      }
+
+      const d = payload.data;
+      const playUrl = sanitizeHttpsUrl(d.play);
+      const hdPlayUrl = sanitizeHttpsUrl(d.hdplay) || playUrl;
+      if (!playUrl && !hdPlayUrl) {
+        res.status(422).json({
+          ok: false,
+          error: 'រកមិនឃើញឯកសារវីដេអូសម្រាប់ទាញយកទេ។',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        item: {
+          id: String(d.id || Date.now()),
+          title: (d.title || 'Douyin / TikTok Video').slice(0, 220),
+          author: (d.author?.nickname || d.author?.unique_id || 'Creator').slice(0, 80),
+          authorAvatar: sanitizeHttpsUrl(d.author?.avatar),
+          cover: sanitizeHttpsUrl(d.cover) || sanitizeHttpsUrl(d.origin_cover),
+          duration: typeof d.duration === 'number' && d.duration >= 0 ? d.duration : 0,
+          playUrl,
+          hdPlayUrl,
+          musicUrl: sanitizeHttpsUrl(d.music),
+          sizeBytes:
+            typeof d.hd_size === 'number' && d.hd_size > 0
+              ? d.hd_size
+              : typeof d.size === 'number' && d.size > 0
+              ? d.size
+              : 0,
+          sourceUrl: parsedSource.toString(),
+        },
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'ការភ្ជាប់អស់ពេល (Timeout)។ សូមសាកល្បងម្តងទៀត។'
+          : 'មិនអាចដោះស្រាយតំណវីដេអូបានទេ។ សូមពិនិត្យតំណម្តងទៀត។';
+      res.status(502).json({ ok: false, error: msg });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.get('/api/downloader/file', async (req, res) => {
+    const rawTarget = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const rawName = typeof req.query.name === 'string' ? req.query.name.trim() : 'ntb-video';
+    let parsedTarget: URL;
+    try {
+      parsedTarget = new URL(rawTarget);
+    } catch {
+      res.status(400).json({ ok: false, error: 'Invalid video URL.' });
+      return;
+    }
+
+    if (
+      parsedTarget.protocol !== 'https:' ||
+      !isAllowedDownloaderMediaHost(parsedTarget.hostname)
+    ) {
+      res.status(403).json({ ok: false, error: 'Disallowed media host.' });
+      return;
+    }
+
+    const safeBase =
+      rawName
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 64) || 'ntb-video';
+    const isDownload = req.query.inline !== '1';
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      };
+      const reqRange = req.headers.range;
+      if (typeof reqRange === 'string' && SAFE_RANGE_REGEX.test(reqRange)) {
+        upstreamHeaders.Range = reqRange;
+      }
+
+      const upstream = await fetch(parsedTarget.toString(), {
+        headers: upstreamHeaders,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(502).send('Failed to fetch video stream.');
+        return;
+      }
+
+      // Confirm final redirected host is still within allowlist
+      if (upstream.url) {
+        try {
+          const finalUrl = new URL(upstream.url);
+          if (
+            finalUrl.protocol !== 'https:' ||
+            !isAllowedDownloaderMediaHost(finalUrl.hostname)
+          ) {
+            res.status(403).send('Disallowed redirect host.');
+            return;
+          }
+        } catch {
+          res.status(403).send('Invalid redirect URL.');
+          return;
+        }
+      }
+
+      const ct = upstream.headers.get('content-type') || 'video/mp4';
+      const cl = upstream.headers.get('content-length');
+      const cr = upstream.headers.get('content-range');
+      res.status(upstream.status);
+      res.setHeader('Content-Type', ct.startsWith('video/') ? ct : 'video/mp4');
+      res.setHeader('Accept-Ranges', 'bytes');
+      if (cl) res.setHeader('Content-Length', cl);
+      if (cr) res.setHeader('Content-Range', cr);
+      res.setHeader(
+        'Content-Disposition',
+        `${isDownload ? 'attachment' : 'inline'}; filename="${safeBase}.mp4"`
+      );
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+
+      const { Readable } = await import('stream');
+      const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.end();
+      });
+      req.on('close', () => {
+        nodeStream.destroy();
+      });
+      nodeStream.pipe(res);
+    } catch {
+      if (!res.headersSent) res.status(502).send('Download stream failed.');
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

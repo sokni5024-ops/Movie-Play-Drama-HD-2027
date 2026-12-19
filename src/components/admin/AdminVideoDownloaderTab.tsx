@@ -397,20 +397,17 @@ export const AdminVideoDownloaderTab: React.FC<AdminVideoDownloaderTabProps> = (
               <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-[11px] text-emerald-800 dark:text-emerald-200 leading-relaxed">
                 <strong>✓ រួចរាល់សម្រាប់បង្ហាញផ្ទាល់ 100% លើវេបសាយ!</strong>{' '}
                 {primaryIsAiStudio && backupIsEmbeddable
-                  ? 'ប្រព័ន្ធនឹងជ្រើសប្រើ Published URL ដោយស្វ័យប្រវត្តិដើម្បីបង្ហាញ NTB Downloader ភ្លាមៗក្នុងផ្ទាំងវេបសាយ (គ្មាន Address Bar របស់ aistudio.google.com និងគ្មានរបារ Remix)។'
-                  : 'NTB Downloader នឹងបង្ហាញភ្លាមៗក្នុងផ្ទាំងវេបសាយដោយគ្មាន Address Bar និងគ្មានរបារ Remix ឡើយ។'}
+                  ? 'ប្រព័ន្ធនឹងជ្រើសប្រើ Published URL ដោយស្វ័យប្រវត្តិ (គ្មាន Address Bar របស់ aistudio.google.com និងគ្មានរបារ Remix) ហើយ Admin អាចប្តូរមក Built-in បានគ្រប់ពេល។'
+                  : 'App របស់អ្នកនឹងបង្ហាញភ្លាមៗក្នុងផ្ទាំងវេបសាយដោយគ្មាន Address Bar និងគ្មានរបារ Remix ឡើយ។'}
               </div>
             ) : (
-              <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3.5 text-[11px] text-rose-800 dark:text-rose-200 leading-relaxed space-y-1.5">
+              <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-[11px] text-emerald-800 dark:text-emerald-200 leading-relaxed space-y-1">
                 <div>
-                  <strong>⚠ Google រារាំងការបង្ហាញផ្ទាល់ (<code className="font-mono">X-Frame-Options: DENY</code>):</strong>{' '}
-                  តំណ <code className="font-mono">aistudio.google.com/apps/...</code> ត្រូវបាន Google ចាក់សោមិនឱ្យដាក់ក្នុង Frame និងបង្ខំឱ្យ Login។
+                  <strong>✓ កំពុងដំណើរការ Built-in Live Mode (ការពារការលួច Clone / Remix 100%)!</strong>
                 </div>
-                <ol className="list-decimal list-inside space-y-0.5">
-                  <li>បើក Project <strong>NTB Downloader</strong> ក្នុង AI Studio → ចុច <strong>Share / Deploy</strong></li>
-                  <li>ចម្លងតំណ App ដែលបាន Publish (ឧ. <code className="font-mono">*.run.app</code> ឬ <code className="font-mono">*.vercel.app</code>)</li>
-                  <li>បិទភ្ជាប់ក្នុងប្រអប់ខាងលើ ហើយចុច <strong>រក្សាទុក (Save)</strong> — វានឹងបង្ហាញផ្ទាល់ក្នុងផ្ទាំងវេបសាយតែម្តង!</li>
-                </ol>
+                <p>
+                  ដោយសារតំណ <code className="font-mono">aistudio.google.com/apps/...</code> បង្ហាញប៊ូតុង <strong>Remix</strong> ប្រព័ន្ធនឹង<strong>មិន</strong>បញ្ជូនអ្នកទស្សនាចេញក្រៅទៅតំណនោះឡើយ — ផ្ទុយទៅវិញ វានឹងបើកផ្ទាំង <strong>NTB Downloader (Live Douyin/TikTok Batch HD)</strong> ផ្ទាល់នៅលើវេបសាយយើងតែម្តង។ បើអ្នកចង់ប្រើ App ខាងក្រៅផ្សេង សូមដាក់តំណ Published (<code className="font-mono">*.run.app</code> ឬ <code className="font-mono">*.vercel.app</code>)។
+                </p>
               </div>
             )}
           </div>

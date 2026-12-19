@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Crown,
   Download,
-  ExternalLink,
   EyeOff,
   Lock,
   Maximize2,
@@ -16,12 +15,11 @@ import {
 import { fetchVideoDownloaderTarget } from '../lib/firestoreService';
 import {
   buildProtectedLaunchUrl,
-  DEFAULT_VIDEO_DOWNLOADER_URL,
   isAiStudioEditorUrl,
-  launchProtectedExternalTab,
   normalizeVideoDownloaderConfig,
   verifyDownloaderPin,
 } from '../lib/videoDownloaderConfig';
+import { BuiltInDownloaderView } from './BuiltInDownloaderView';
 import type { ChannelSettings } from '../types/models';
 
 interface VideoDownloaderModalProps {
@@ -51,90 +49,84 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
   const [pinUnlocked, setPinUnlocked] = useState(false);
   const [verifyingPin, setVerifyingPin] = useState(false);
 
-  const [loadingTarget, setLoadingTarget] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [primaryUrl, setPrimaryUrl] = useState('');
-  const [backupUrl, setBackupUrl] = useState('');
-  const [activeSlot, setActiveSlot] = useState<'primary' | 'backup'>('primary');
+  const [embedUrl, setEmbedUrl] = useState('');
+  const [viewMode, setViewMode] = useState<'builtin' | 'embed'>('builtin');
+  const [checkingTarget, setCheckingTarget] = useState(false);
 
   const [deviceMode, setDeviceMode] = useState<'desktop' | 'mobile'>('desktop');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [frameLoaded, setFrameLoaded] = useState(false);
   const [privacyVeilActive, setPrivacyVeilActive] = useState(false);
-  const [forceInlineFrame, setForceInlineFrame] = useState(false);
   const [shieldNotice, setShieldNotice] = useState<string | null>(null);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
-  // Access gate check
+  // Access gate checks
   const isDisabledForUser = !cfg.enabled && !isAdmin;
   const isHiddenForUser = cfg.isHidden && !isAdmin;
   const needsAdmin = cfg.accessMode === 'admin_only' && !isAdmin;
   const needsVip = cfg.accessMode === 'vip_only' && !isVip && !isAdmin;
   const needsPin =
     cfg.accessMode === 'pin_lock' && Boolean(cfg.pinHash) && !pinUnlocked && !isAdmin;
-  const canLoadTarget =
+  const canAccess =
     isOpen && !isDisabledForUser && !isHiddenForUser && !needsAdmin && !needsVip && !needsPin;
 
-  // Reset transient states on open/close
+  // Reset transient state on open/close
   useEffect(() => {
     if (!isOpen) {
       setPrivacyVeilActive(false);
       setShieldNotice(null);
       setPinError(null);
-      setForceInlineFrame(false);
+      setFrameLoaded(false);
       return;
     }
-    setActiveSlot('primary');
     setPinInput('');
     setPinError(null);
     setFrameLoaded(false);
   }, [isOpen]);
 
-  // Fetch private target URL strictly on demand after access gates pass
+  // Check if Admin configured a safe non-AI-Studio published URL; otherwise run Built-in Live mode
+  // (NEVER exposes or redirects to aistudio.google.com/apps/... so nobody can click Remix or clone!)
   useEffect(() => {
-    if (!canLoadTarget) return;
+    if (!canAccess) return;
     let cancelled = false;
-    setLoadingTarget(true);
-    setLoadError(null);
+    setCheckingTarget(true);
 
     void fetchVideoDownloaderTarget()
       .then((res) => {
         if (cancelled) return;
-        const resolvedPrimary = res?.targetUrl || DEFAULT_VIDEO_DOWNLOADER_URL;
-        const resolvedBackup = res?.backupUrl || '';
-        setPrimaryUrl(resolvedPrimary);
-        setBackupUrl(resolvedBackup);
-        // Auto-prefer backup/deployed URL if primary is an AI Studio editor URL and backup is embeddable
-        if (
-          resolvedBackup &&
-          isAiStudioEditorUrl(resolvedPrimary) &&
-          !isAiStudioEditorUrl(resolvedBackup)
-        ) {
-          setActiveSlot('backup');
-        }
+        const primary = res?.targetUrl || '';
+        const backup = res?.backupUrl || '';
+        const safePrimary =
+          primary && !isAiStudioEditorUrl(primary)
+            ? buildProtectedLaunchUrl(primary, cfg.stripAssistantParams)
+            : '';
+        const safeBackup =
+          backup && !isAiStudioEditorUrl(backup)
+            ? buildProtectedLaunchUrl(backup, cfg.stripAssistantParams)
+            : '';
+        const chosenEmbed = safeBackup || safePrimary;
+        setEmbedUrl(chosenEmbed);
+        setViewMode(chosenEmbed ? 'embed' : 'builtin');
       })
       .catch(() => {
         if (cancelled) return;
-        if (isAdmin) {
-          setPrimaryUrl(DEFAULT_VIDEO_DOWNLOADER_URL);
-        } else {
-          setLoadError('មិនអាចភ្ជាប់ឧបករណ៍សុវត្ថិភាពបានទេ។ សូមសាកល្បងម្តងទៀតពេលក្រោយ។');
-        }
+        setEmbedUrl('');
+        setViewMode('builtin');
       })
       .finally(() => {
-        if (!cancelled) setLoadingTarget(false);
+        if (!cancelled) setCheckingTarget(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [canLoadTarget, isAdmin]);
+  }, [canAccess, cfg.stripAssistantParams]);
 
-  // Privacy Veil: blur workspace automatically when switching tabs or losing focus
+  // Privacy Veil: blur workspace when switching tabs or losing focus
   useEffect(() => {
-    if (!isOpen || !cfg.blurOnInactive || !canLoadTarget) return;
+    if (!isOpen || !cfg.blurOnInactive || !canAccess) return;
 
     const handleVisibility = () => {
       if (document.hidden) {
@@ -142,7 +134,6 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
       }
     };
     const handleWindowBlur = () => {
-      // Ignore blur when user clicks into our own embedded iframe
       window.setTimeout(() => {
         if (document.activeElement !== iframeRef.current) {
           setPrivacyVeilActive(true);
@@ -155,9 +146,9 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [isOpen, cfg.blurOnInactive, canLoadTarget]);
+  }, [isOpen, cfg.blurOnInactive, canAccess]);
 
-  // Anti-Copy / Anti-Inspect keyboard guard while modal is open
+  // Anti-Copy / Anti-Inspect keyboard guard (keeps input/textarea typing & pasting working)
   useEffect(() => {
     if (!isOpen || !cfg.blockContextMenu) return;
 
@@ -195,15 +186,6 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
 
   if (!isOpen) return null;
 
-  const rawActiveUrl = activeSlot === 'backup' && backupUrl ? backupUrl : primaryUrl;
-  const activeLaunchUrl = buildProtectedLaunchUrl(rawActiveUrl, cfg.stripAssistantParams);
-  const activeIsAiStudioEditor = isAiStudioEditorUrl(activeLaunchUrl);
-  const shouldRenderIframe =
-    Boolean(activeLaunchUrl) && (!activeIsAiStudioEditor || forceInlineFrame);
-
-  // Reset frameLoaded whenever the effective frame source changes
-  const frameKey = `${activeSlot}-${reloadNonce}-${activeLaunchUrl}`;
-
   const handleVerifyPin = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = pinInput.trim();
@@ -228,16 +210,22 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
 
   const handleProtectedContextMenu = (e: React.MouseEvent) => {
     if (!cfg.blockContextMenu) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      return; // Allow native Paste menu inside the link box
+    }
     e.preventDefault();
-    setShieldNotice('Privacy Shield បានបិទម៉ឺនុយចុចស្តាំដើម្បីការពារតំណឯកជន។');
+    setShieldNotice('Privacy Shield បានបិទម៉ឺនុយចុចស្តាំដើម្បីការពារប្រព័ន្ធ។');
     window.setTimeout(() => setShieldNotice(null), 2200);
   };
+
+  const showEmbedIframe = viewMode === 'embed' && Boolean(embedUrl);
 
   return (
     <div
       className={`fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center ${
         isFullscreen ? 'p-0' : 'p-2 sm:p-4'
-      } ${cfg.blockContextMenu ? 'select-none' : ''}`}
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label={cfg.title}
@@ -248,11 +236,11 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
         className={`w-full bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10 shadow-2xl flex flex-col overflow-hidden transition-all ${
           isFullscreen
             ? 'h-full rounded-none'
-            : 'max-w-5xl h-[92vh] sm:h-[88vh] rounded-2xl'
+            : 'max-w-5xl h-[94vh] sm:h-[90vh] rounded-2xl'
         }`}
       >
-        {/* Shielded Top Toolbar — Zero raw URL exposure */}
-        <div className="shrink-0 px-3 sm:px-4 py-2.5 bg-slate-50 dark:bg-[#0E1621] border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-2">
+        {/* Shielded Top Toolbar — Zero external URL, Zero Remix button */}
+        <div className="shrink-0 px-3 sm:px-4 py-2.5 bg-slate-50 dark:bg-[#0E1621] border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-2 select-none">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
               <Download className="w-4.5 h-4.5" />
@@ -264,7 +252,7 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
                 </h2>
                 <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold shrink-0">
                   <ShieldCheck className="w-3 h-3" />
-                  {cfg.hideUrlBar ? 'Protected · URL Masked' : 'Privacy Shield'}
+                  Live · Protected
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
@@ -274,40 +262,38 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            {canLoadTarget && backupUrl && (
+            {/* Switch between Built-in Live and Custom Published Embed if configured */}
+            {canAccess && embedUrl && (
               <div className="hidden md:inline-flex items-center rounded-lg bg-slate-200/70 dark:bg-white/5 p-0.5 mr-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveSlot('primary');
-                    setForceInlineFrame(false);
-                  }}
+                  onClick={() => setViewMode('builtin')}
                   className={`px-2 py-1 rounded-md text-[10px] font-bold transition-colors ${
-                    activeSlot === 'primary'
+                    viewMode === 'builtin'
                       ? 'bg-white dark:bg-[#17212B] text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-500'
                   }`}
                 >
-                  Server 1
+                  Built-in
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveSlot('backup');
-                    setForceInlineFrame(false);
+                    setFrameLoaded(false);
+                    setViewMode('embed');
                   }}
                   className={`px-2 py-1 rounded-md text-[10px] font-bold transition-colors ${
-                    activeSlot === 'backup'
+                    viewMode === 'embed'
                       ? 'bg-white dark:bg-[#17212B] text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-500'
                   }`}
                 >
-                  Server 2
+                  App Embed
                 </button>
               </div>
             )}
 
-            {canLoadTarget && shouldRenderIframe && (
+            {canAccess && showEmbedIframe && (
               <>
                 <button
                   type="button"
@@ -361,7 +347,7 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
           </div>
         </div>
 
-        {/* Optional Shield Alert Strip */}
+        {/* Shield Alert Strip */}
         {shieldNotice && (
           <div className="shrink-0 px-4 py-1.5 bg-amber-500/15 border-b border-amber-500/30 text-[11px] font-semibold text-amber-800 dark:text-amber-200 flex items-center gap-2">
             <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
@@ -369,8 +355,8 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
           </div>
         )}
 
-        {/* Main Body */}
-        <div className="relative flex-1 min-h-0 bg-[#EEF2F6] dark:bg-[#0B111A] flex items-center justify-center overflow-hidden">
+        {/* Main Workspace */}
+        <div className="relative flex-1 min-h-0 bg-[#F8FAFC] dark:bg-[#0B111A] flex items-center justify-center overflow-hidden">
           {isDisabledForUser || isHiddenForUser ? (
             <div className="max-w-sm w-full p-6 text-center space-y-3">
               <div className="w-12 h-12 rounded-2xl bg-slate-200 dark:bg-white/10 text-slate-500 flex items-center justify-center mx-auto">
@@ -457,20 +443,7 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
                 {verifyingPin ? 'កំពុងផ្ទៀងផ្ទាត់...' : 'ដោះសោបើកប្រើ (Unlock)'}
               </button>
             </form>
-          ) : loadingTarget ? (
-            <div className="text-center space-y-2 p-6">
-              <RefreshCw className="w-6 h-6 text-[#0088CC] dark:text-[#2AABEE] animate-spin mx-auto" />
-              <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                កំពុងភ្ជាប់ឧបករណ៍សុវត្ថិភាព ({cfg.title})...
-              </p>
-            </div>
-          ) : loadError || !activeLaunchUrl ? (
-            <div className="max-w-sm w-full p-6 text-center space-y-2">
-              <p className="text-xs font-semibold text-rose-500">
-                {loadError || 'មិនទាន់មានតំណ Video Downloader ត្រូវបានកំណត់នៅឡើយទេ។'}
-              </p>
-            </div>
-          ) : shouldRenderIframe ? (
+          ) : showEmbedIframe ? (
             <div
               className={`relative w-full h-full flex items-center justify-center transition-all ${
                 deviceMode === 'mobile' ? 'py-3 px-2' : ''
@@ -486,8 +459,8 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
               )}
               <iframe
                 ref={iframeRef}
-                key={frameKey}
-                src={activeLaunchUrl}
+                key={`embed-${reloadNonce}-${embedUrl}`}
+                src={embedUrl}
                 title={cfg.title}
                 referrerPolicy="no-referrer"
                 onLoad={() => setFrameLoaded(true)}
@@ -503,69 +476,20 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
               />
             </div>
           ) : (
-            /* Clear explanation when the configured URL is an AI Studio editor link (X-Frame-Options: DENY) */
-            <div className="max-w-md w-full mx-4 rounded-2xl border border-amber-500/35 bg-white dark:bg-[#17212B] p-5 sm:p-6 shadow-xl space-y-4">
-              <div className="flex flex-col items-center text-center space-y-2">
-                <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                  <ShieldCheck className="w-6 h-6" />
-                </div>
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
-                  <Lock className="w-3 h-3" />
-                  តំណប្រភពត្រូវបានលាក់បាំង · Privacy Shield
-                </div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
-                  ត្រូវការតំណ Published ដើម្បីបង្ហាញផ្ទាល់លើអេក្រង់នេះ
-                </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  តំណ <code className="font-mono text-[11px] bg-slate-100 dark:bg-white/10 px-1 py-0.5 rounded">aistudio.google.com/apps/...</code> បច្ចុប្បន្នត្រូវបាន Google បិទមិនឱ្យបង្ហាញក្នុងវេបសាយផ្សេង (<code className="font-mono text-[10px]">X-Frame-Options: DENY</code>) និងបង្ហាញរបារ <strong>Remix</strong> ព្រមទាំង Address Bar។
-                </p>
-              </div>
-
-              {isAdmin ? (
-                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-[11px] text-amber-900 dark:text-amber-100 space-y-1.5 leading-relaxed">
-                  <div className="font-bold">របៀបឱ្យបង្ហាញផ្ទាល់ 100% (គ្មាន Address Bar &amp; គ្មាន Remix):</div>
-                  <ol className="list-decimal list-inside space-y-1">
-                    <li>បើក Project <strong>NTB Downloader</strong> របស់អ្នកក្នុង AI Studio → ចុច <strong>Share / Deploy</strong></li>
-                    <li>ចម្លងតំណ App ដែលបាន Publish (ឧ. <code className="font-mono">*.run.app</code> ឬ <code className="font-mono">*.vercel.app</code>)</li>
-                    <li>យកទៅបិទភ្ជាប់ក្នុង <strong>Admin Manager → Video Downloader (NTB)</strong> → Save</li>
-                  </ol>
-                  <p className="text-[10px] opacity-85 pt-0.5">
-                    ភ្លាមៗក្រោយ Save ផ្ទាំង NTB Downloader នឹងបង្ហាញផ្ទាល់នៅទីនេះតែម្តង ដោយមិនបាច់ចុចប៊ូតុងចេញក្រៅឡើយ។
-                  </p>
-                </div>
-              ) : (
-                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] p-3 text-[11px] text-slate-600 dark:text-slate-300 text-center">
-                  Admin កំពុងភ្ជាប់តំណបង្ហាញផ្ទាល់។ អ្នកអាចចុចប៊ូតុងខាងក្រោមដើម្បីបើកប្រើបណ្តោះអាសន្ន។
+            /* Default Live Native NTB Downloader — Zero External Redirect, Zero Remix, Zero Clone Risk */
+            <div className="w-full h-full relative">
+              {checkingTarget && (
+                <div className="pointer-events-none absolute top-2 right-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/75 text-white text-[10px] font-medium">
+                  <RefreshCw className="w-3 h-3 animate-spin" />
+                  <span>Syncing...</span>
                 </div>
               )}
-
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => launchProtectedExternalTab(activeLaunchUrl)}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold shadow-md transition-colors"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>បើកប្រើបណ្តោះអាសន្ន (លាក់តំណ)</span>
-                </button>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFrameLoaded(false);
-                      setForceInlineFrame(true);
-                    }}
-                    className="w-full py-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
-                  >
-                    សាកល្បងបើក Inline Frame (Admin Debug)
-                  </button>
-                )}
-              </div>
+              <BuiltInDownloaderView title={cfg.title} />
             </div>
           )}
 
           {/* Auto-Blur Privacy Veil Overlay */}
-          {privacyVeilActive && canLoadTarget && (
+          {privacyVeilActive && canAccess && (
             <button
               type="button"
               onClick={() => setPrivacyVeilActive(false)}
@@ -582,22 +506,16 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
           )}
         </div>
 
-        {/* Clean Bottom Privacy Footer — Zero raw URL & hides external link when URL masking is ON */}
-        <div className="shrink-0 px-3 sm:px-4 py-2 bg-slate-50 dark:bg-[#0E1621] border-t border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+        {/* Clean Bottom Privacy Footer — Zero external URLs */}
+        <div className="shrink-0 px-3 sm:px-4 py-2 bg-slate-50 dark:bg-[#0E1621] border-t border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 select-none">
           <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
             <span className="truncate">{cfg.privacyNotice}</span>
           </span>
-          {canLoadTarget && activeLaunchUrl && shouldRenderIframe && !cfg.hideUrlBar && (
-            <button
-              type="button"
-              onClick={() => launchProtectedExternalTab(activeLaunchUrl)}
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0088CC] dark:text-[#2AABEE] hover:underline shrink-0"
-            >
-              <span>បើកពេញផ្ទាំង</span>
-              <ExternalLink className="w-3 h-3" />
-            </button>
-          )}
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
+            <Lock className="w-3 h-3" />
+            {showEmbedIframe ? 'Protected Live Embed' : '100% Native In-Site'}
+          </span>
         </div>
       </div>
     </div>
