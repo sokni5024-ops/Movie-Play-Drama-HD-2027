@@ -1,15 +1,20 @@
 import React, { useMemo, useRef, useState } from 'react';
+import JSZip from 'jszip';
 import {
+  Archive,
   CheckCircle2,
+  CheckSquare,
   ClipboardPaste,
   Download,
   FileText,
+  Film,
   Globe,
   Loader2,
+  Music,
   Play,
   RefreshCw,
+  Square,
   Trash2,
-  Video,
   X,
 } from 'lucide-react';
 
@@ -27,9 +32,15 @@ interface ResolvedVideoItem {
   sourceUrl: string;
 }
 
+type QualityMode = 'hd' | 'mp4' | 'mp3';
+type ListInsertMode = 'append' | 'replace';
+type QueueFilter = 'all' | 'ready' | 'downloaded' | 'error';
+
 interface QueueEntry {
   url: string;
   status: 'pending' | 'loading' | 'done' | 'error';
+  selected: boolean;
+  downloaded: boolean;
   item?: ResolvedVideoItem;
   error?: string;
 }
@@ -44,6 +55,7 @@ const SUPPORTED_HOSTS = new Set([
   'www.douyin.com',
   'douyin.com',
   'iesdouyin.com',
+  'www.iesdouyin.com',
   'm.douyin.com',
   'vt.tiktok.com',
   'vm.tiktok.com',
@@ -52,6 +64,8 @@ const SUPPORTED_HOSTS = new Set([
   'm.tiktok.com',
 ]);
 
+const SAMPLE_DOUYIN_LINK = 'https://v.douyin.com/UfVgc_amN3E/';
+
 function extractSupportedVideoUrls(text: string): string[] {
   if (!text) return [];
   const matches = text.match(/https?:\/\/[^\s"'<>\]\)]+/gi) || [];
@@ -59,7 +73,6 @@ function extractSupportedVideoUrls(text: string): string[] {
   const out: string[] = [];
 
   for (const raw of matches) {
-    // Trim common trailing punctuation from share captions
     const cleaned = raw.replace(/[.,;!?，。；！？、]+$/g, '');
     try {
       const parsed = new URL(cleaned);
@@ -73,7 +86,7 @@ function extractSupportedVideoUrls(text: string): string[] {
         }
       }
     } catch {
-      // Ignore malformed token
+      // ignore invalid URL token
     }
   }
   return out;
@@ -108,35 +121,27 @@ function sanitizeHttps(raw: unknown): string {
 }
 
 async function resolveVideoUrl(sourceUrl: string): Promise<ResolvedVideoItem> {
-  // 1. Prefer same-origin backend proxy endpoint (no CORS issues, strict host allowlist)
-  try {
-    const res = await fetch('/api/downloader/resolve', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: sourceUrl }),
-    });
-    const ct = res.headers.get('content-type') || '';
-    if (ct.includes('application/json')) {
-      const data = (await res.json()) as {
-        ok?: boolean;
-        item?: ResolvedVideoItem;
-        error?: string;
-      };
-      if (data.ok && data.item) {
-        return data.item;
-      }
-      if (!res.ok && res.status !== 404 && res.status !== 405) {
-        throw new Error(data.error || 'មិនអាចស្វែងរកវីដេអូបានទេ។');
-      }
+  // 1. Call same-origin API (works on both Express server.ts and Vercel /api/downloader/resolve)
+  const res = await fetch('/api/downloader/resolve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: sourceUrl }),
+  });
+
+  const ct = res.headers.get('content-type') || '';
+  if (ct.includes('application/json')) {
+    const data = (await res.json()) as {
+      ok?: boolean;
+      item?: ResolvedVideoItem;
+      error?: string;
+    };
+    if (data.ok && data.item) {
+      return data.item;
     }
-  } catch (err) {
-    // Only rethrow explicit API validation errors; fall through on static hosting (404/network)
-    if (err instanceof Error && !/fetch|network|json/i.test(err.message)) {
-      throw err;
-    }
+    throw new Error(data.error || 'មិនអាចដោះស្រាយតំណវីដេអូបានទេ។');
   }
 
-  // 2. Static-hosting fallback (e.g. Vercel SPA deployment without Node server.ts)
+  // 2. Fallback only if /api route is absent (404/405 static hosting)
   const fallbackRes = await fetch(
     `https://www.tikwm.com/api/?url=${encodeURIComponent(sourceUrl)}&hd=1`
   );
@@ -162,15 +167,14 @@ async function resolveVideoUrl(sourceUrl: string): Promise<ResolvedVideoItem> {
   };
 
   if (payload.code !== 0 || !payload.data) {
-    throw new Error(payload.msg || 'រកមិនឃើញវីដេអូគ្មាន Logo ពីតំណនេះទេ។');
+    throw new Error(payload.msg || 'មិនអាចស្វែងរកវីដេអូគ្មាន Logo ពីតំណនេះទេ។');
   }
   const d = payload.data;
   const playUrl = sanitizeHttps(d.play);
   const hdPlayUrl = sanitizeHttps(d.hdplay) || playUrl;
   if (!playUrl && !hdPlayUrl) {
-    throw new Error('រកមិនឃើញតំណឯកសារវីដេអូសម្រាប់ទាញយកទេ។');
+    throw new Error('រកមិនឃើញឯកសារវីដេអូសម្រាប់ទាញយកទេ។');
   }
-
   return {
     id: String(d.id || Date.now()),
     title: (d.title || 'Douyin / TikTok Video').slice(0, 220),
@@ -191,15 +195,40 @@ async function resolveVideoUrl(sourceUrl: string): Promise<ResolvedVideoItem> {
   };
 }
 
-function triggerFileDownload(url: string, filename: string): void {
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.rel = 'noopener noreferrer';
-  anchor.style.display = 'none';
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
+function getTargetMediaForQuality(
+  item: ResolvedVideoItem,
+  quality: QualityMode
+): { url: string; ext: 'mp4' | 'mp3' } {
+  if (quality === 'mp3' && item.musicUrl) {
+    return { url: item.musicUrl, ext: 'mp3' };
+  }
+  if (quality === 'mp4') {
+    return { url: item.playUrl || item.hdPlayUrl, ext: 'mp4' };
+  }
+  return { url: item.hdPlayUrl || item.playUrl, ext: 'mp4' };
+}
+
+function buildProxyMediaUrl(
+  targetUrl: string,
+  name: string,
+  ext: 'mp4' | 'mp3',
+  inline = false
+): string {
+  const safeName = (name || 'ntb_video').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'ntb_video';
+  return `/api/downloader/file?url=${encodeURIComponent(targetUrl)}&name=${encodeURIComponent(
+    safeName
+  )}&ext=${ext}${inline ? '&inline=1' : ''}`;
+}
+
+function triggerDownloadUrl(url: string, filename: string): void {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener noreferrer';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
 }
 
 export const BuiltInDownloaderView: React.FC<BuiltInDownloaderViewProps> = ({
@@ -207,116 +236,179 @@ export const BuiltInDownloaderView: React.FC<BuiltInDownloaderViewProps> = ({
   onNotify,
 }) => {
   const [lang, setLang] = useState<'km' | 'en'>('km');
+  const [activeSection, setActiveSection] = useState<'downloader' | 'queue'>('downloader');
   const [rawInput, setRawInput] = useState('');
   const [entries, setEntries] = useState<QueueEntry[]>([]);
-  const [maxBatchCount, setMaxBatchCount] = useState<number>(0); // 0 = All (Unlimited)
+
+  // Batch & Quality Settings (matching screenshot)
+  const [batchPreset, setBatchPreset] = useState<number>(0); // 0 = All, -1 = Custom
+  const [customCount, setCustomCount] = useState<string>('10');
+  const [qualityMode, setQualityMode] = useState<QualityMode>('hd');
+  const [concurrency, setConcurrency] = useState<1 | 3 | 5>(3);
+  const [insertMode, setInsertMode] = useState<ListInsertMode>('append');
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
+
   const [fetching, setFetching] = useState(false);
-  const [progress, setProgress] = useState({ done: 0, total: 0 });
-  const [downloadingAll, setDownloadingAll] = useState(false);
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  const [previewItem, setPreviewItem] = useState<ResolvedVideoItem | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [fetchProgress, setFetchProgress] = useState({ done: 0, total: 0 });
+  const [zipping, setZipping] = useState(false);
+  const [zipProgress, setZipProgress] = useState({ done: 0, total: 0 });
+  const [batchDownloading, setBatchDownloading] = useState(false);
+  const [downloadingUrl, setDownloadingUrl] = useState<string | null>(null);
+  const [previewEntry, setPreviewEntry] = useState<QueueEntry | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const inputSectionRef = useRef<HTMLDivElement | null>(null);
+  const inputBoxRef = useRef<HTMLTextAreaElement | null>(null);
+  const queueSectionRef = useRef<HTMLDivElement | null>(null);
+
+  const detectedLinks = useMemo(() => extractSupportedVideoUrls(rawInput), [rawInput]);
+  const effectiveBatchLimit = useMemo(() => {
+    if (batchPreset === 0) return 0;
+    if (batchPreset === -1) {
+      const parsed = Math.floor(Number(customCount));
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    }
+    return batchPreset;
+  }, [batchPreset, customCount]);
+
+  const counts = useMemo(() => {
+    let ready = 0;
+    let downloaded = 0;
+    let error = 0;
+    let selected = 0;
+    for (const e of entries) {
+      if (e.status === 'done' && e.item) ready++;
+      if (e.downloaded) downloaded++;
+      if (e.status === 'error') error++;
+      if (e.selected && e.status === 'done' && e.item) selected++;
+    }
+    return { all: entries.length, ready, downloaded, error, selected };
+  }, [entries]);
+
+  const filteredEntries = useMemo(() => {
+    if (queueFilter === 'ready') return entries.filter((e) => e.status === 'done' && e.item);
+    if (queueFilter === 'downloaded') return entries.filter((e) => e.downloaded);
+    if (queueFilter === 'error') return entries.filter((e) => e.status === 'error');
+    return entries;
+  }, [entries, queueFilter]);
 
   const t = useMemo(
     () =>
       lang === 'km'
         ? {
+            tabDownload: 'ទាញយកវីដេអូ',
+            tabQueue: 'បញ្ជីវីដេអូ',
             pasteBtn: 'បិទភ្ជាប់ Link',
             heading: 'ទាញយកវីដេអូ Douyin គ្មាន Logo ជាក្រុម',
             subheading:
               'បិទភ្ជាប់ Link វីដេអូ Douyin / TikTok គ្មានដែនកំណត់ (Unlimited) ជ្រើសរើសចំនួនវីដេអូដែលត្រូវការ ហើយទាញយកព្រមគ្នាក្នុងគុណភាព HD។',
-            inputLabel: 'បិទភ្ជាប់ Link វីដេអូ Douyin / TikTok (គ្មានដែនកំណត់)',
-            pasteClipboard: 'Paste ពី Clipboard',
+            card1Title: 'បិទភ្ជាប់ Link វីដេអូ Douyin (គ្មានដែនកំណត់)',
+            pasteClip: 'Paste ពី Clipboard',
             uploadTxt: 'Upload .txt',
+            sampleLink: '+ សាកល្បង Link គំរូ',
             placeholder:
-              'Paste តំណ Douyin ឬ TikTok ១ ឬច្រើននៅទីនេះ (អាច Paste អត្ថបទ Share ទាំងមូលបាន)...',
-            addLinks: 'បន្ថែមចូលបញ្ជី',
-            clearAll: 'លុបទាំងអស់',
-            queueCount: 'តំណក្នុងបញ្ជី',
-            batchLimitLabel: 'ចំនួនត្រូវទាញយក៖',
-            allUnlimited: 'ទាំងអស់',
-            fetchBtn: 'ស្វែងរកវីដេអូ HD គ្មាន Logo',
-            fetchingBtn: 'កំពុងទាញយកព័ត៌មាន...',
-            downloadAllBtn: 'ទាញយកទាំងអស់ (Batch HD)',
-            downloadOneBtn: 'ទាញយក HD',
-            previewBtn: 'មើលសាកល្បង',
-            noLinksFound: 'រកមិនឃើញតំណ Douyin ឬ TikTok ត្រឹមត្រូវទេ។ សូមពិនិត្យម្តងទៀត!',
-            addedMsg: (n: number) => `បានបន្ថែម ${n} តំណថ្មីចូលបញ្ជីដោយស្វ័យប្រវត្តិ!`,
-            readyCount: (n: number) => `រួចរាល់សម្រាប់ទាញយក: ${n} វីដេអូ HD គ្មាន Logo`,
-            nativeBadge: 'Live In-Site · គ្មាន Remix / គ្មានតំណខាងក្រៅ',
+              'Paste Link វីដេអូ Douyin / TikTok ចូលទីនេះ (អាច Paste ម្តងច្រើន Link ឬអត្ថបទ Copy ពី Douyin ផ្ទាល់)...\nឧទាហរណ៍៖\nhttps://v.douyin.com/UfVgc_amN3E/\nhttps://www.douyin.com/video/7719897013202128339',
+            foundPrefix: 'រកឃើញ',
+            foundSuffix: 'Link ត្រឹមត្រូវ',
+            card2Title: 'កំណត់ចំនួន និងគុណភាពទាញយក',
+            countLabel: 'ជ្រើសរើសចំនួនវីដេអូត្រូវទាញយក',
+            allLabel: 'ទាំងអស់',
+            customLabel: 'កំណត់ចំនួន',
+            noLinksHint: 'មិនទាន់មាន Link នៅឡើយ',
+            qualityLabel: 'គុណភាពលំនាំដើម',
+            qHd: 'ច្បាស់បំផុត (HD)',
+            qMp4: 'H.264 MP4',
+            qMp3: 'សំឡេង MP3',
+            speedLabel: 'ល្បឿនទាញយកព្រមគ្នា',
+            insertLabel: 'របៀបបញ្ចូលបញ្ជី',
+            appendLabel: 'បន្ថែមចូលបញ្ជី',
+            replaceLabel: 'ជំនួសបញ្ជីចាស់',
+            fetchBtn: 'ទាញយកទិន្នន័យវីដេអូ',
+            fetchingBtn: 'កំពុងទាញយកទិន្នន័យ...',
+            card3Title: 'បញ្ជីវីដេអូត្រៀមទាញយក',
+            filterAll: 'ទាំងអស់',
+            filterReady: 'រួចរាល់',
+            filterDownloaded: 'បានទាញយក',
+            filterError: 'មានបញ្ហា',
+            downloadZip: 'ទាញយកជា ZIP',
+            downloadSelected: 'ទាញយកដែលបានជ្រើស',
+            selectAll: 'ជ្រើសទាំងអស់',
+            clearAll: 'សម្អាត',
+            emptyTitle: 'មិនទាន់មានវីដេអូក្នុងបញ្ជីនៅឡើយទេ',
+            emptyDesc:
+              'សូម Paste Link វីដេអូ Douyin នៅប្រអប់ខាងលើ រួចជ្រើសរើសចំនួនវីដេអូ និងចុច “ទាញយកទិន្នន័យវីដេអូ”។',
+            preview: 'មើលសាកល្បង',
+            downloadOne: 'ទាញយក',
+            downloaded: 'រួចរាល់',
+            retry: 'សាកម្តងទៀត',
           }
         : {
+            tabDownload: 'Downloader',
+            tabQueue: 'Video Queue',
             pasteBtn: 'Paste Links',
             heading: 'Batch Download Douyin Videos Without Watermark',
             subheading:
-              'Paste unlimited Douyin or TikTok video links, choose how many videos to grab, and download watermark-free HD MP4 files directly on this site.',
-            inputLabel: 'Paste Douyin / TikTok Video Links (Unlimited)',
-            pasteClipboard: 'Paste from Clipboard',
+              'Paste unlimited Douyin / TikTok links, choose how many videos to grab, pick HD / MP4 / MP3, and download together or as a ZIP directly on this website.',
+            card1Title: 'Paste Douyin / TikTok Links (Unlimited)',
+            pasteClip: 'Paste Clipboard',
             uploadTxt: 'Upload .txt',
+            sampleLink: '+ Sample Link',
             placeholder:
-              'Paste one or more Douyin / TikTok links here (full share captions are supported automatically)...',
-            addLinks: 'Add to Queue',
-            clearAll: 'Clear All',
-            queueCount: 'Links in Queue',
-            batchLimitLabel: 'Batch count:',
-            allUnlimited: 'All',
-            fetchBtn: 'Fetch Watermark-Free HD Videos',
-            fetchingBtn: 'Resolving Videos...',
-            downloadAllBtn: 'Download All (Batch HD)',
-            downloadOneBtn: 'Download HD',
-            previewBtn: 'Preview',
-            noLinksFound: 'No valid Douyin or TikTok links detected. Please check your text.',
-            addedMsg: (n: number) => `Automatically added ${n} unique link(s) to queue!`,
-            readyCount: (n: number) => `Ready to download: ${n} watermark-free HD video(s)`,
-            nativeBadge: 'Live In-Site · Zero Remix / Zero External Redirect',
+              'Paste Douyin or TikTok links here (multiple links or full share captions supported)...\nExample:\nhttps://v.douyin.com/UfVgc_amN3E/',
+            foundPrefix: 'Detected',
+            foundSuffix: 'valid link(s)',
+            card2Title: 'Batch Count & Quality Settings',
+            countLabel: 'Select number of videos to fetch',
+            allLabel: 'All',
+            customLabel: 'Custom',
+            noLinksHint: 'No links added yet',
+            qualityLabel: 'Default Quality',
+            qHd: 'Best Quality (HD)',
+            qMp4: 'H.264 MP4',
+            qMp3: 'Audio MP3',
+            speedLabel: 'Parallel Speed',
+            insertLabel: 'Queue Mode',
+            appendLabel: 'Append to List',
+            replaceLabel: 'Replace Old List',
+            fetchBtn: 'Fetch Video Details',
+            fetchingBtn: 'Fetching Details...',
+            card3Title: 'Video Download Queue',
+            filterAll: 'All',
+            filterReady: 'Ready',
+            filterDownloaded: 'Downloaded',
+            filterError: 'Errors',
+            downloadZip: 'Download ZIP',
+            downloadSelected: 'Download Selected',
+            selectAll: 'Select All',
+            clearAll: 'Clear',
+            emptyTitle: 'No videos in queue yet',
+            emptyDesc:
+              'Paste Douyin / TikTok links above, pick your batch count, and click “Fetch Video Details”.',
+            preview: 'Preview',
+            downloadOne: 'Download',
+            downloaded: 'Downloaded',
+            retry: 'Retry',
           },
     [lang]
   );
 
-  const addUrlsFromText = (text: string) => {
-    const found = extractSupportedVideoUrls(text);
-    if (found.length === 0) {
-      setStatusMessage(t.noLinksFound);
-      onNotify?.(t.noLinksFound);
-      return 0;
-    }
-    let added = 0;
-    setEntries((prev) => {
-      const existingSet = new Set(prev.map((e) => e.url));
-      const next = [...prev];
-      for (const u of found) {
-        if (!existingSet.has(u)) {
-          existingSet.add(u);
-          next.push({ url: u, status: 'pending' });
-          added++;
-        }
-      }
-      return next;
-    });
-    const msg = added > 0 ? t.addedMsg(added) : t.addedMsg(found.length);
-    setStatusMessage(msg);
-    onNotify?.(msg);
-    return added;
-  };
-
   const handlePasteClipboard = async () => {
     try {
-      const clip = await navigator.clipboard.readText();
-      if (!clip.trim()) {
-        setStatusMessage(t.noLinksFound);
-        return;
+      const text = await navigator.clipboard.readText();
+      if (text.trim()) {
+        setRawInput((prev) => (prev.trim() ? `${prev.trim()}\n${text.trim()}` : text.trim()));
+        setStatusNotice(
+          lang === 'km'
+            ? `បានបិទភ្ជាប់អត្ថបទ និងរកឃើញ ${extractSupportedVideoUrls(text).length} Link!`
+            : `Pasted clipboard and found ${extractSupportedVideoUrls(text).length} link(s)!`
+        );
       }
-      setRawInput((prev) => (prev.trim() ? `${prev.trim()}\n${clip.trim()}` : clip.trim()));
-      addUrlsFromText(clip);
     } catch {
-      inputSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      setStatusMessage(
+      inputBoxRef.current?.focus();
+      setStatusNotice(
         lang === 'km'
           ? 'សូម Paste ដោយផ្ទាល់ក្នុងប្រអប់ខាងក្រោម (Browser មិនទាន់អនុញ្ញាត Clipboard)។'
-          : 'Please paste directly into the box below (Clipboard access denied).'
+          : 'Please paste directly into the box below.'
       );
     }
   };
@@ -326,199 +418,323 @@ export const BuiltInDownloaderView: React.FC<BuiltInDownloaderViewProps> = ({
     if (!file) return;
     try {
       const text = await file.text();
-      addUrlsFromText(text);
+      setRawInput((prev) => (prev.trim() ? `${prev.trim()}\n${text.trim()}` : text.trim()));
+      const n = extractSupportedVideoUrls(text).length;
+      setStatusNotice(
+        lang === 'km'
+          ? `បានអានឯកសារ .txt និងរកឃើញ ${n} Link!`
+          : `Loaded .txt file with ${n} valid link(s)!`
+      );
     } finally {
       e.target.value = '';
     }
   };
 
-  const handleFetchAll = async () => {
-    // Auto-ingest anything sitting in the textarea first
-    let currentEntries = entries;
-    if (rawInput.trim()) {
-      const found = extractSupportedVideoUrls(rawInput);
-      if (found.length > 0) {
-        const existingSet = new Set(entries.map((e) => e.url));
-        const extra = found
-          .filter((u) => !existingSet.has(u))
-          .map<QueueEntry>((url) => ({ url, status: 'pending' }));
-        if (extra.length > 0) {
-          currentEntries = [...entries, ...extra];
-          setEntries(currentEntries);
-        }
-        setRawInput('');
-      }
-    }
-
-    const targets = currentEntries
-      .map((entry, idx) => ({ entry, idx }))
-      .filter(({ entry }) => entry.status === 'pending' || entry.status === 'error');
-
-    const capped = maxBatchCount > 0 ? targets.slice(0, maxBatchCount) : targets;
-    if (capped.length === 0) return;
-
+  const runFetchWorkerPool = async (urlsToFetch: string[]) => {
+    if (urlsToFetch.length === 0) return;
     setFetching(true);
-    setProgress({ done: 0, total: capped.length });
-    setStatusMessage(null);
+    setFetchProgress({ done: 0, total: urlsToFetch.length });
+    setStatusNotice(null);
 
-    for (let i = 0; i < capped.length; i++) {
-      const { entry, idx } = capped[i];
-      setEntries((prev) =>
-        prev.map((item, pos) => (pos === idx ? { ...item, status: 'loading', error: undefined } : item))
-      );
-      try {
-        const resolved = await resolveVideoUrl(entry.url);
+    let cursor = 0;
+    let completed = 0;
+
+    const worker = async () => {
+      while (cursor < urlsToFetch.length) {
+        const myIndex = cursor++;
+        const url = urlsToFetch[myIndex];
+
         setEntries((prev) =>
-          prev.map((item, pos) =>
-            pos === idx ? { ...item, status: 'done', item: resolved, error: undefined } : item
-          )
+          prev.map((e) => (e.url === url ? { ...e, status: 'loading', error: undefined } : e))
         );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to resolve video.';
-        setEntries((prev) =>
-          prev.map((item, pos) => (pos === idx ? { ...item, status: 'error', error: msg } : item))
-        );
+
+        try {
+          const resolved = await resolveVideoUrl(url);
+          setEntries((prev) =>
+            prev.map((e) =>
+              e.url === url
+                ? { ...e, status: 'done', item: resolved, selected: true, error: undefined }
+                : e
+            )
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to resolve video.';
+          setEntries((prev) =>
+            prev.map((e) => (e.url === url ? { ...e, status: 'error', error: msg } : e))
+          );
+        } finally {
+          completed++;
+          setFetchProgress({ done: completed, total: urlsToFetch.length });
+        }
       }
-      setProgress({ done: i + 1, total: capped.length });
+    };
+
+    const workers = Array.from({ length: Math.min(concurrency, urlsToFetch.length) }, () => worker());
+    await Promise.all(workers);
+    setFetching(false);
+    onNotify?.(
+      lang === 'km'
+        ? `បានទាញយកទិន្នន័យរួចរាល់ ${urlsToFetch.length} Link!`
+        : `Finished resolving ${urlsToFetch.length} link(s)!`
+    );
+  };
+
+  const handleFetchData = async () => {
+    const incoming = extractSupportedVideoUrls(rawInput);
+    const cappedIncoming =
+      effectiveBatchLimit > 0 ? incoming.slice(0, effectiveBatchLimit) : incoming;
+
+    let nextEntries: QueueEntry[];
+    if (insertMode === 'replace' && incoming.length > 0) {
+      nextEntries = cappedIncoming.map((url) => ({
+        url,
+        status: 'pending',
+        selected: true,
+        downloaded: false,
+      }));
+    } else {
+      const existingSet = new Set(entries.map((e) => e.url));
+      const newOnes: QueueEntry[] = cappedIncoming
+        .filter((url) => !existingSet.has(url))
+        .map((url) => ({
+          url,
+          status: 'pending',
+          selected: true,
+          downloaded: false,
+        }));
+      nextEntries = [...entries, ...newOnes];
     }
 
-    setFetching(false);
+    setEntries(nextEntries);
+    if (incoming.length > 0) setRawInput('');
+
+    const pendingUrls = nextEntries
+      .filter((e) => e.status === 'pending' || e.status === 'error')
+      .map((e) => e.url);
+
+    const targetUrls =
+      effectiveBatchLimit > 0 ? pendingUrls.slice(0, effectiveBatchLimit) : pendingUrls;
+
+    if (targetUrls.length === 0) {
+      setStatusNotice(
+        lang === 'km'
+          ? 'សូម Paste Link Douyin ឬ TikTok យ៉ាងតិច ១ ជាមុនសិន!'
+          : 'Please paste at least 1 valid Douyin or TikTok link first!'
+      );
+      return;
+    }
+
+    queueSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    await runFetchWorkerPool(targetUrls);
   };
 
-  const buildStreamUrl = (item: ResolvedVideoItem, inline = false): string => {
-    const target = item.hdPlayUrl || item.playUrl;
-    const safeName = (item.id || 'ntb-video').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
-    return `/api/downloader/file?url=${encodeURIComponent(target)}&name=${encodeURIComponent(
-      `ntb_${safeName}`
-    )}${inline ? '&inline=1' : ''}`;
-  };
-
-  const handleDownloadOne = async (item: ResolvedVideoItem) => {
-    setDownloadingId(item.id);
-    const filename = `ntb_${item.id || Date.now()}.mp4`;
+  const handleDownloadEntry = async (entry: QueueEntry) => {
+    if (!entry.item) return;
+    const { url: mediaUrl, ext } = getTargetMediaForQuality(entry.item, qualityMode);
+    if (!mediaUrl) return;
+    setDownloadingUrl(entry.url);
+    const safeName = `ntb_${entry.item.id || Date.now()}`;
+    const proxyUrl = buildProxyMediaUrl(mediaUrl, safeName, ext, false);
     try {
-      // Probe whether our backend stream route is active (Node/Cloud Run)
-      const proxyUrl = buildStreamUrl(item, false);
-      const head = await fetch(proxyUrl, { method: 'GET', headers: { Range: 'bytes=0-1' } });
-      if (head.ok || head.status === 206) {
-        triggerFileDownload(proxyUrl, filename);
+      triggerDownloadUrl(proxyUrl, `${safeName}.${ext}`);
+      setEntries((prev) =>
+        prev.map((e) => (e.url === entry.url ? { ...e, downloaded: true } : e))
+      );
+    } finally {
+      window.setTimeout(() => setDownloadingUrl(null), 500);
+    }
+  };
+
+  const handleDownloadSelected = async () => {
+    const targets = entries.filter((e) => e.selected && e.status === 'done' && e.item);
+    if (targets.length === 0) return;
+    setBatchDownloading(true);
+    for (const entry of targets) {
+      await handleDownloadEntry(entry);
+      await new Promise((r) => window.setTimeout(r, 700));
+    }
+    setBatchDownloading(false);
+  };
+
+  const handleDownloadZip = async () => {
+    const targets = entries.filter((e) => e.selected && e.status === 'done' && e.item);
+    if (targets.length === 0) return;
+    setZipping(true);
+    setZipProgress({ done: 0, total: targets.length });
+    setStatusNotice(null);
+    try {
+      const zip = new JSZip();
+      let successCount = 0;
+
+      for (let i = 0; i < targets.length; i++) {
+        const entry = targets[i];
+        const item = entry.item!;
+        const { url: mediaUrl, ext } = getTargetMediaForQuality(item, qualityMode);
+        const safeName = `ntb_${i + 1}_${item.id || Date.now()}`;
+        const proxyUrl = buildProxyMediaUrl(mediaUrl, safeName, ext, false);
+        try {
+          const res = await fetch(proxyUrl);
+          if (res.ok) {
+            const blob = await res.blob();
+            zip.file(`${safeName}.${ext}`, blob);
+            successCount++;
+            setEntries((prev) =>
+              prev.map((e) => (e.url === entry.url ? { ...e, downloaded: true } : e))
+            );
+          }
+        } catch {
+          // skip failed single item
+        }
+        setZipProgress({ done: i + 1, total: targets.length });
+      }
+
+      if (successCount === 0) {
+        setStatusNotice(
+          lang === 'km'
+            ? 'មិនអាចបង្កើតឯកសារ ZIP បានទេ។ សូមសាកល្បងចុចទាញយកម្តងមួយៗ។'
+            : 'Could not bundle ZIP. Try downloading individually.'
+        );
         return;
       }
-    } catch {
-      // Fallback directly on static Vercel hosting
+
+      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      const blobUrl = URL.createObjectURL(zipBlob);
+      triggerDownloadUrl(blobUrl, `NTB_Downloader_${successCount}_files.zip`);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
     } finally {
-      setDownloadingId(null);
+      setZipping(false);
     }
-    triggerFileDownload(item.hdPlayUrl || item.playUrl, filename);
   };
 
-  const resolvedItems = useMemo(
-    () => entries.filter((e): e is QueueEntry & { item: ResolvedVideoItem } => Boolean(e.item)),
-    [entries]
-  );
-
-  const handleDownloadAll = async () => {
-    if (resolvedItems.length === 0) return;
-    setDownloadingAll(true);
-    for (let i = 0; i < resolvedItems.length; i++) {
-      await handleDownloadOne(resolvedItems[i].item);
-      await new Promise((r) => window.setTimeout(r, 650));
-    }
-    setDownloadingAll(false);
+  const allReadySelected = counts.ready > 0 && counts.selected === counts.ready;
+  const toggleSelectAll = () => {
+    setEntries((prev) =>
+      prev.map((e) => (e.status === 'done' && e.item ? { ...e, selected: !allReadySelected } : e))
+    );
   };
 
   return (
-    <div className="w-full h-full overflow-y-auto bg-[#F8FAFC] dark:bg-[#0B111A] text-slate-900 dark:text-slate-100">
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5">
-        {/* In-App Brand Strip & Language Toggle (matching NTB Downloader style) */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <span className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                {title}
-              </span>
-              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
-                LIVE
-              </span>
-            </div>
-            <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-              {t.nativeBadge}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-0.5">
-              <button
-                type="button"
-                onClick={() => setLang('km')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                  lang === 'km'
-                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                    : 'text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                ខ្មែរ
-              </button>
-              <button
-                type="button"
-                onClick={() => setLang('en')}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                  lang === 'en'
-                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                    : 'text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <Globe className="w-3 h-3" />
-                English
-              </button>
-            </div>
-
+    <div className="w-full h-full overflow-y-auto bg-[#F4F6F9] dark:bg-[#0B111A] text-slate-900 dark:text-slate-100">
+      {/* Top NTB Downloader Sub-Header (mirrors Screenshot 4, ZERO Remix / ZERO AI Studio) */}
+      <div className="sticky top-0 z-10 bg-white/95 dark:bg-[#17212B]/95 backdrop-blur-md border-b border-slate-200 dark:border-white/10 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-4 min-w-0">
+          <span className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
+            {title}
+          </span>
+          <div className="hidden sm:flex items-center gap-1 text-xs font-semibold">
             <button
               type="button"
-              onClick={() => void handlePasteClipboard()}
-              className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-sm transition-colors"
+              onClick={() => setActiveSection('downloader')}
+              className={`px-2.5 py-1 rounded-lg transition-colors ${
+                activeSection === 'downloader'
+                  ? 'bg-slate-100 dark:bg-white/10 text-slate-900 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'
+              }`}
             >
-              <ClipboardPaste className="w-3.5 h-3.5" />
-              <span>{t.pasteBtn}</span>
+              {t.tabDownload}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSection('queue');
+                queueSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+              className={`px-2.5 py-1 rounded-lg transition-colors ${
+                activeSection === 'queue'
+                  ? 'bg-slate-100 dark:bg-white/10 text-slate-900 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'
+              }`}
+            >
+              {t.tabQueue} ({counts.all})
             </button>
           </div>
         </div>
 
-        {/* Hero Section */}
-        <div className="space-y-2">
-          <h1 className="text-2xl sm:text-3xl font-extrabold leading-tight text-slate-900 dark:text-white">
-            {t.heading}
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            {t.subheading}
-          </p>
+        <button
+          type="button"
+          onClick={() => void handlePasteClipboard()}
+          className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-sm shrink-0 transition-colors"
+        >
+          <ClipboardPaste className="w-3.5 h-3.5" />
+          <span>{t.pasteBtn}</span>
+        </button>
+      </div>
+
+      <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-5 sm:py-6 space-y-4">
+        {/* Hero Heading & Language Toggle */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1.5">
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-snug">
+              {t.heading}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              {t.subheading}
+            </p>
+          </div>
+          <div className="inline-flex items-center self-start rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLang('km')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                lang === 'km'
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              ខ្មែរ
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('en')}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                lang === 'en'
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Globe className="w-3 h-3" />
+              English
+            </button>
+          </div>
         </div>
 
-        {/* Unlimited Link Paste & Upload Card */}
-        <div
-          ref={inputSectionRef}
-          className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-4 sm:p-5 shadow-sm space-y-3.5"
-        >
+        {/* CARD 1: Paste Unlimited Douyin Links */}
+        <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-4 sm:p-5 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-              {t.inputLabel}
+              {t.card1Title}
             </h2>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => void handlePasteClipboard()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] hover:bg-slate-100 dark:hover:bg-white/10 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] hover:bg-slate-100 dark:hover:bg-white/10 text-[11px] font-semibold text-slate-800 dark:text-slate-100 transition-colors"
               >
                 <ClipboardPaste className="w-3.5 h-3.5 text-[#0088CC] dark:text-[#2AABEE]" />
-                <span>{t.pasteClipboard}</span>
+                <span>{t.pasteClip}</span>
               </button>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] hover:bg-slate-100 dark:hover:bg-white/10 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] hover:bg-slate-100 dark:hover:bg-white/10 text-[11px] font-semibold text-slate-800 dark:text-slate-100 transition-colors"
               >
                 <FileText className="w-3.5 h-3.5 text-emerald-500" />
                 <span>{t.uploadTxt}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setRawInput((prev) =>
+                    prev.includes(SAMPLE_DOUYIN_LINK)
+                      ? prev
+                      : prev.trim()
+                      ? `${prev.trim()}\n${SAMPLE_DOUYIN_LINK}`
+                      : SAMPLE_DOUYIN_LINK
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] hover:bg-slate-100 dark:hover:bg-white/10 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+              >
+                <span>{t.sampleLink}</span>
               </button>
               <input
                 ref={fileInputRef}
@@ -531,263 +747,453 @@ export const BuiltInDownloaderView: React.FC<BuiltInDownloaderViewProps> = ({
           </div>
 
           <textarea
+            ref={inputBoxRef}
             rows={4}
             value={rawInput}
             onChange={(e) => setRawInput(e.target.value)}
-            onPaste={(e) => {
-              const pasted = e.clipboardData.getData('text');
-              if (pasted && extractSupportedVideoUrls(pasted).length > 0) {
-                window.setTimeout(() => {
-                  addUrlsFromText(pasted);
-                }, 0);
-              }
-            }}
             placeholder={t.placeholder}
-            className="w-full px-3.5 py-3 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0088CC]/40 resize-y"
+            className="w-full px-3.5 py-3 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] text-xs sm:text-sm font-mono text-slate-900 dark:text-white placeholder:text-slate-400 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-rose-500/35 resize-y"
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  if (addUrlsFromText(rawInput) > 0) {
-                    setRawInput('');
-                  }
-                }}
-                disabled={!rawInput.trim()}
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold disabled:opacity-40 transition-colors"
-              >
-                <span>+ {t.addLinks}</span>
-              </button>
-              {entries.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEntries([]);
-                    setRawInput('');
-                    setStatusMessage(null);
-                  }}
-                  className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{t.clearAll}</span>
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-slate-500 dark:text-slate-400 font-medium">
-                {t.batchLimitLabel}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              {t.foundPrefix}{' '}
+              <span className="font-mono font-bold text-rose-600 dark:text-rose-400">
+                {detectedLinks.length}
+              </span>{' '}
+              {t.foundSuffix}
+            </span>
+            {statusNotice && (
+              <span className="text-[11px] font-medium text-[#0088CC] dark:text-[#2AABEE]">
+                {statusNotice}
               </span>
-              {[0, 5, 10, 20].map((num) => (
+            )}
+          </div>
+        </section>
+
+        {/* CARD 2: Batch Count & Quality Settings */}
+        <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-4 sm:p-5 shadow-sm space-y-4">
+          <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+            {t.card2Title}
+          </h2>
+
+          {/* Count Selector */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              <span>{t.countLabel}</span>
+              <span className="font-mono">
+                {effectiveBatchLimit > 0
+                  ? `${Math.min(effectiveBatchLimit, detectedLinks.length || counts.all)}/${detectedLinks.length || counts.all}`
+                  : `${detectedLinks.length || counts.all}/${detectedLinks.length || counts.all}`}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+              {[
+                { val: 0, label: t.allLabel },
+                { val: 5, label: '5' },
+                { val: 10, label: '10' },
+                { val: 20, label: '20' },
+                { val: 50, label: '50' },
+                { val: -1, label: t.customLabel },
+              ].map((opt) => (
                 <button
-                  key={num}
+                  key={opt.val}
                   type="button"
-                  onClick={() => setMaxBatchCount(num)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
-                    maxBatchCount === num
-                      ? 'bg-[#0088CC] text-white'
-                      : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300'
+                  onClick={() => setBatchPreset(opt.val)}
+                  className={`min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
+                    batchPreset === opt.val
+                      ? 'bg-rose-600 border-rose-600 text-white shadow-sm'
+                      : 'bg-slate-50 dark:bg-[#0E1621] border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5'
                   }`}
                 >
-                  {num === 0 ? t.allUnlimited : num}
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {batchPreset === -1 && (
+              <input
+                type="number"
+                min={1}
+                max={9999}
+                value={customCount}
+                onChange={(e) => setCustomCount(e.target.value)}
+                placeholder="បញ្ចូលចំនួន (ឧ. 15)"
+                className="w-full sm:w-40 px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+              />
+            )}
+            {detectedLinks.length === 0 && counts.all === 0 && (
+              <p className="text-[11px] text-slate-400">{t.noLinksHint}</p>
+            )}
+          </div>
+
+          {/* Quality Selector */}
+          <div className="space-y-2">
+            <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              {t.qualityLabel}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {[
+                { id: 'hd' as QualityMode, label: t.qHd, icon: <Film className="w-3.5 h-3.5" /> },
+                { id: 'mp4' as QualityMode, label: t.qMp4, icon: <Download className="w-3.5 h-3.5" /> },
+                { id: 'mp3' as QualityMode, label: t.qMp3, icon: <Music className="w-3.5 h-3.5" /> },
+              ].map((q) => (
+                <button
+                  key={q.id}
+                  type="button"
+                  onClick={() => setQualityMode(q.id)}
+                  className={`min-h-[38px] px-3 py-2 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    qualityMode === q.id
+                      ? 'bg-slate-900 dark:bg-white border-slate-900 dark:border-white text-white dark:text-slate-900'
+                      : 'bg-slate-50 dark:bg-[#0E1621] border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {q.icon}
+                  <span>{q.label}</span>
                 </button>
               ))}
             </div>
           </div>
 
-          {statusMessage && (
-            <div className="rounded-xl bg-[#0088CC]/10 border border-[#0088CC]/25 px-3 py-2 text-xs font-medium text-[#0077B3] dark:text-[#2AABEE]">
-              {statusMessage}
+          {/* Concurrency & Queue Insert Mode */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                {t.speedLabel}
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {([1, 3, 5] as const).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setConcurrency(n)}
+                    className={`min-h-[34px] rounded-xl text-xs font-bold border transition-colors ${
+                      concurrency === n
+                        ? 'bg-[#0088CC] border-[#0088CC] text-white'
+                        : 'bg-slate-50 dark:bg-[#0E1621] border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {n}×
+                  </button>
+                ))}
+              </div>
             </div>
-          )}
 
-          {/* Primary Resolve CTA */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                {t.insertLabel}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {[
+                  { id: 'append' as ListInsertMode, label: t.appendLabel },
+                  { id: 'replace' as ListInsertMode, label: t.replaceLabel },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setInsertMode(m.id)}
+                    className={`min-h-[34px] rounded-xl text-xs font-bold border transition-colors ${
+                      insertMode === m.id
+                        ? 'bg-[#0088CC] border-[#0088CC] text-white'
+                        : 'bg-slate-50 dark:bg-[#0E1621] border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Primary Fetch Button */}
           <button
             type="button"
-            disabled={fetching || (entries.length === 0 && !rawInput.trim())}
-            onClick={() => void handleFetchAll()}
-            className="w-full min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition-colors"
+            disabled={fetching || (detectedLinks.length === 0 && counts.all === 0)}
+            onClick={() => void handleFetchData()}
+            className="w-full min-h-[46px] rounded-xl bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 disabled:opacity-45 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition-colors"
           >
             {fetching ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>
-                  {t.fetchingBtn} ({progress.done}/{progress.total})
+                  {t.fetchingBtn} ({fetchProgress.done}/{fetchProgress.total})
                 </span>
               </>
             ) : (
               <>
-                <Video className="w-4 h-4" />
+                <Download className="w-4 h-4" />
                 <span>
                   {t.fetchBtn}
-                  {entries.length > 0 ? ` (${entries.length})` : ''}
+                  {detectedLinks.length > 0 ? ` (${detectedLinks.length})` : ''}
                 </span>
               </>
             )}
           </button>
-        </div>
+        </section>
 
-        {/* Queue List Preview (compact) */}
-        {entries.length > 0 && resolvedItems.length < entries.length && (
-          <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-4 space-y-2.5">
-            <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
-              {t.queueCount}: {entries.length}
+        {/* CARD 3: Download Queue & Results */}
+        <section
+          ref={queueSectionRef}
+          className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-4 sm:p-5 shadow-sm space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+              {t.card3Title}
+            </h2>
+
+            {/* Filter Tabs */}
+            <div className="flex flex-wrap items-center gap-1">
+              {[
+                { id: 'all' as QueueFilter, label: `${t.filterAll} (${counts.all})` },
+                { id: 'ready' as QueueFilter, label: `${t.filterReady} (${counts.ready})` },
+                {
+                  id: 'downloaded' as QueueFilter,
+                  label: `${t.filterDownloaded} (${counts.downloaded})`,
+                },
+                { id: 'error' as QueueFilter, label: `${t.filterError} (${counts.error})` },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setQueueFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                    queueFilter === tab.id
+                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                      : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
-            <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
-              {entries.map((entry, idx) => (
+          </div>
+
+          {/* Batch Action Bar */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={zipping || counts.selected === 0}
+              onClick={() => void handleDownloadZip()}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-45 text-xs font-bold text-slate-800 dark:text-slate-100 transition-colors"
+            >
+              {zipping ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Archive className="w-3.5 h-3.5 text-amber-500" />
+              )}
+              <span>
+                {zipping
+                  ? `ZIP (${zipProgress.done}/${zipProgress.total})`
+                  : `${t.downloadZip} (${counts.selected})`}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={batchDownloading || counts.selected === 0}
+              onClick={() => void handleDownloadSelected()}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs font-bold transition-colors"
+            >
+              {batchDownloading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {t.downloadSelected} ({counts.selected})
+              </span>
+            </button>
+
+            {counts.ready > 0 && (
+              <button
+                type="button"
+                onClick={toggleSelectAll}
+                className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5"
+              >
+                {allReadySelected ? (
+                  <CheckSquare className="w-3.5 h-3.5 text-[#0088CC]" />
+                ) : (
+                  <Square className="w-3.5 h-3.5" />
+                )}
+                <span>{t.selectAll}</span>
+              </button>
+            )}
+
+            {counts.all > 0 && (
+              <button
+                type="button"
+                onClick={() => setEntries([])}
+                className="ml-auto min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-rose-500 hover:bg-rose-500/10"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{t.clearAll}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Empty State or Cards */}
+          {filteredEntries.length === 0 ? (
+            <div className="py-10 px-4 rounded-xl border border-dashed border-slate-200 dark:border-white/10 text-center space-y-2">
+              <Film className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+              <div className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200">
+                {t.emptyTitle}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                {t.emptyDesc}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredEntries.map((entry) => (
                 <div
                   key={entry.url}
-                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0E1621] border border-slate-200/70 dark:border-white/5 text-[11px]"
+                  className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] flex flex-col sm:flex-row sm:items-center gap-3"
                 >
-                  <div className="min-w-0 flex items-center gap-2">
-                    {entry.status === 'loading' ? (
-                      <Loader2 className="w-3.5 h-3.5 text-[#0088CC] animate-spin shrink-0" />
-                    ) : entry.status === 'done' ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    ) : entry.status === 'error' ? (
-                      <RefreshCw className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                  {/* Thumbnail + Checkbox */}
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    {entry.status === 'done' && entry.item ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEntries((prev) =>
+                            prev.map((e) =>
+                              e.url === entry.url ? { ...e, selected: !e.selected } : e
+                            )
+                          )
+                        }
+                        aria-label="Toggle select video"
+                        className="text-slate-500 hover:text-[#0088CC]"
+                      >
+                        {entry.selected ? (
+                          <CheckSquare className="w-4 h-4 text-[#0088CC]" />
+                        ) : (
+                          <Square className="w-4 h-4" />
+                        )}
+                      </button>
+                    ) : entry.status === 'loading' ? (
+                      <Loader2 className="w-4 h-4 text-[#0088CC] animate-spin" />
                     ) : (
-                      <span className="w-4 h-4 rounded-md bg-slate-200 dark:bg-white/10 text-[10px] font-bold flex items-center justify-center shrink-0">
-                        {idx + 1}
-                      </span>
+                      <span className="w-4 h-4" />
                     )}
-                    <div className="min-w-0">
-                      <div className="truncate font-mono text-slate-700 dark:text-slate-300">
-                        {entry.item?.title || entry.url}
-                      </div>
-                      {entry.error && (
-                        <div className="text-[10px] text-rose-500 truncate">{entry.error}</div>
+
+                    <div className="relative w-20 h-14 rounded-lg bg-slate-900 overflow-hidden shrink-0">
+                      {entry.item?.cover ? (
+                        <img
+                          src={entry.item.cover}
+                          alt={entry.item.title}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-slate-600">
+                          <Film className="w-5 h-5" />
+                        </div>
+                      )}
+                      {entry.item && entry.item.duration > 0 && (
+                        <span className="absolute bottom-1 right-1 px-1 rounded bg-black/75 text-white text-[9px] font-mono">
+                          {formatDuration(entry.item.duration)}
+                        </span>
                       )}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setEntries((prev) => prev.filter((_, i) => i !== idx))}
-                    aria-label="Remove link"
-                    className="p-1 rounded-md text-slate-400 hover:text-rose-500 shrink-0"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
 
-        {/* Resolved HD Watermark-Free Results */}
-        {resolvedItems.length > 0 && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                {t.readyCount(resolvedItems.length)}
-              </div>
-              {resolvedItems.length > 1 && (
-                <button
-                  type="button"
-                  disabled={downloadingAll}
-                  onClick={() => void handleDownloadAll()}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-bold disabled:opacity-50 transition-colors"
-                >
-                  {downloadingAll ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Download className="w-3.5 h-3.5" />
-                  )}
-                  <span>{t.downloadAllBtn}</span>
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {resolvedItems.map(({ item }) => (
-                <div
-                  key={`${item.id}-${item.sourceUrl}`}
-                  className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] overflow-hidden shadow-sm flex flex-col"
-                >
-                  <div className="relative aspect-[16/10] bg-slate-900 overflow-hidden">
-                    {item.cover ? (
-                      <img
-                        src={item.cover}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-slate-500">
-                        <Video className="w-8 h-8" />
-                      </div>
-                    )}
-                    <div className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-emerald-600/90 text-white text-[10px] font-bold">
-                      HD · No Logo
+                  {/* Metadata */}
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white line-clamp-2">
+                      {entry.item?.title || entry.url}
                     </div>
-                    {item.duration > 0 && (
-                      <div className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded-md bg-black/75 text-white text-[10px] font-mono font-bold">
-                        {formatDuration(item.duration)}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="p-3.5 flex-1 flex flex-col gap-2.5">
-                    <div className="min-w-0 space-y-0.5">
-                      <h3 className="text-xs font-bold text-slate-900 dark:text-white line-clamp-2 leading-snug">
-                        {item.title}
-                      </h3>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2">
-                        <span className="truncate">@{item.author}</span>
-                        {item.sizeBytes ? (
-                          <span className="font-mono shrink-0">{formatBytes(item.sizeBytes)}</span>
+                    {entry.item ? (
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                        <span>@{entry.item.author}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold uppercase">
+                          {qualityMode === 'mp3' ? 'MP3' : qualityMode === 'hd' ? 'HD · No Logo' : 'MP4'}
+                        </span>
+                        {entry.item.sizeBytes ? (
+                          <span className="font-mono">{formatBytes(entry.item.sizeBytes)}</span>
                         ) : null}
-                      </div>
-                    </div>
-
-                    <div className="mt-auto flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewItem(item)}
-                        className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] hover:bg-slate-100 dark:hover:bg-white/10 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <Play className="w-3.5 h-3.5" />
-                        <span>{t.previewBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={downloadingId === item.id}
-                        onClick={() => void handleDownloadOne(item)}
-                        className="flex-1 min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        {downloadingId === item.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Download className="w-3.5 h-3.5" />
+                        {entry.downloaded && (
+                          <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-bold">
+                            <CheckCircle2 className="w-3 h-3" />
+                            {t.downloaded}
+                          </span>
                         )}
-                        <span>{t.downloadOneBtn}</span>
+                      </div>
+                    ) : entry.error ? (
+                      <div className="text-[11px] font-medium text-rose-500">{entry.error}</div>
+                    ) : (
+                      <div className="text-[11px] text-slate-400">
+                        {entry.status === 'loading' ? t.fetchingBtn : 'Pending'}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Row Actions */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {entry.item && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewEntry(entry)}
+                          className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-[#17212B] text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                        >
+                          <Play className="w-3 h-3" />
+                          <span className="hidden sm:inline">{t.preview}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={downloadingUrl === entry.url}
+                          onClick={() => void handleDownloadEntry(entry)}
+                          className="min-h-[34px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1"
+                        >
+                          {downloadingUrl === entry.url ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                          <span>{t.downloadOne}</span>
+                        </button>
+                      </>
+                    )}
+                    {entry.status === 'error' && (
+                      <button
+                        type="button"
+                        onClick={() => void runFetchWorkerPool([entry.url])}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold inline-flex items-center gap-1"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>{t.retry}</span>
                       </button>
-                    </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setEntries((prev) => prev.filter((e) => e.url !== entry.url))}
+                      aria-label="Remove item"
+                      className="p-2 rounded-lg text-slate-400 hover:text-rose-500"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
               ))}
             </div>
-          </div>
-        )}
+          )}
+        </section>
       </div>
 
-      {/* Inline Video Preview Sub-Modal */}
-      {previewItem && (
+      {/* Inline Video Preview Sub-Modal (streams through /api/downloader/file?inline=1 so Douyin never blocks hotlinking!) */}
+      {previewEntry?.item && (
         <div
           className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setPreviewItem(null)}
+          onClick={() => setPreviewEntry(null)}
         >
           <div
             className="max-w-sm w-full rounded-2xl bg-[#0E1621] border border-white/15 overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-white/10">
-              <div className="text-xs font-bold text-white truncate">{previewItem.title}</div>
+              <div className="text-xs font-bold text-white truncate">{previewEntry.item.title}</div>
               <button
                 type="button"
-                onClick={() => setPreviewItem(null)}
+                onClick={() => setPreviewEntry(null)}
                 aria-label="Close preview"
                 className="p-1.5 rounded-lg text-slate-300 hover:bg-white/10"
               >
@@ -798,18 +1204,23 @@ export const BuiltInDownloaderView: React.FC<BuiltInDownloaderViewProps> = ({
               controls
               autoPlay
               playsInline
-              poster={previewItem.cover}
-              src={previewItem.hdPlayUrl || previewItem.playUrl}
+              poster={previewEntry.item.cover}
+              src={buildProxyMediaUrl(
+                previewEntry.item.hdPlayUrl || previewEntry.item.playUrl,
+                `ntb_${previewEntry.item.id}`,
+                'mp4',
+                true
+              )}
               className="w-full max-h-[70vh] bg-black"
             />
-            <div className="p-3 flex items-center justify-end gap-2 border-t border-white/10">
+            <div className="p-3 border-t border-white/10">
               <button
                 type="button"
-                onClick={() => void handleDownloadOne(previewItem)}
-                className="w-full min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                onClick={() => void handleDownloadEntry(previewEntry)}
+                className="w-full min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
               >
                 <Download className="w-4 h-4" />
-                <span>{t.downloadOneBtn}</span>
+                <span>{t.downloadOne}</span>
               </button>
             </div>
           </div>
