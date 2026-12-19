@@ -317,6 +317,65 @@ service cloud.firestore {
       );
     }
 
+    function isOptionalVideoDownloaderConfig(data) {
+      return !('videoDownloaderConfig' in data) || (
+        data.videoDownloaderConfig is map
+        && data.videoDownloaderConfig.keys().hasAll([
+          'enabled', 'isHidden', 'title', 'subtitle', 'buttonLabel',
+          'accessMode', 'pinHash', 'hideUrlBar', 'stripAssistantParams',
+          'blockContextMenu', 'blurOnInactive', 'showInHeader', 'showInSidebar',
+          'privacyNotice'
+        ])
+        && data.videoDownloaderConfig.keys().hasOnly([
+          'enabled', 'isHidden', 'title', 'subtitle', 'buttonLabel',
+          'accessMode', 'pinHash', 'hideUrlBar', 'stripAssistantParams',
+          'blockContextMenu', 'blurOnInactive', 'showInHeader', 'showInSidebar',
+          'privacyNotice'
+        ])
+        && data.videoDownloaderConfig.enabled is bool
+        && data.videoDownloaderConfig.isHidden is bool
+        && isValidString(data.videoDownloaderConfig.title, 1, 80)
+        && isValidString(data.videoDownloaderConfig.subtitle, 0, 160)
+        && isValidString(data.videoDownloaderConfig.buttonLabel, 1, 40)
+        && data.videoDownloaderConfig.accessMode in ['public', 'vip_only', 'pin_lock', 'admin_only']
+        && data.videoDownloaderConfig.pinHash is string
+        && (data.videoDownloaderConfig.pinHash == '' || data.videoDownloaderConfig.pinHash.matches('^[a-f0-9]{64}$'))
+        && data.videoDownloaderConfig.hideUrlBar is bool
+        && data.videoDownloaderConfig.stripAssistantParams is bool
+        && data.videoDownloaderConfig.blockContextMenu is bool
+        && data.videoDownloaderConfig.blurOnInactive is bool
+        && data.videoDownloaderConfig.showInHeader is bool
+        && data.videoDownloaderConfig.showInSidebar is bool
+        && isValidString(data.videoDownloaderConfig.privacyNotice, 0, 300)
+      );
+    }
+
+    function isValidPrivateToolTarget(data) {
+      return data.keys().hasAll(['targetUrl', 'updatedAt'])
+        && data.keys().hasOnly(['targetUrl', 'backupUrl', 'updatedAt'])
+        && data.targetUrl is string
+        && data.targetUrl.size() >= 8
+        && data.targetUrl.size() <= 1000
+        && data.targetUrl.matches('^https://.+')
+        && (!('backupUrl' in data) || (
+          data.backupUrl is string
+          && data.backupUrl.size() <= 1000
+          && (data.backupUrl == '' || data.backupUrl.matches('^https://.+'))
+        ))
+        && data.updatedAt is timestamp;
+    }
+
+    function isVideoDownloaderPubliclyAccessible() {
+      let sPath = /databases/$(database)/documents/settings/channel;
+      return !exists(sPath)
+        || !('videoDownloaderConfig' in get(sPath).data)
+        || (
+          get(sPath).data.videoDownloaderConfig.enabled == true
+          && get(sPath).data.videoDownloaderConfig.isHidden == false
+          && get(sPath).data.videoDownloaderConfig.accessMode != 'admin_only'
+        );
+    }
+
     // ==================== VALIDATION BLUEPRINTS ====================
     function isValidChannelSettings(data) {
       return data.keys().hasAll([
@@ -345,7 +404,7 @@ service cloud.firestore {
           'antiFraudConfig', 'contentProtection', 'adRotationConfig',
           'communityEnabled', 'communityDailyLimit', 'communityReviewMinutes',
           'annualSubscriptionDiscount', 'annualCoinGiveaway',
-          'showDirectWatchButtons', 'updatedAt'
+          'showDirectWatchButtons', 'videoDownloaderConfig', 'updatedAt'
         ])
         && isValidString(data.channelName, 1, 120)
         && isValidString(data.channelHandle, 1, 80)
@@ -403,6 +462,7 @@ service cloud.firestore {
         && isOptionalAnnualSubscriptionDiscount(data)
         && isOptionalAnnualCoinGiveaway(data)
         && isOptionalBool(data, 'showDirectWatchButtons')
+        && isOptionalVideoDownloaderConfig(data)
         && data.updatedAt is timestamp;
     }
 
@@ -951,6 +1011,24 @@ service cloud.firestore {
         && isAdmin()
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    match /private_tools/{toolId} {
+      allow list: if isAdmin();
+      allow get: if isValidId(toolId)
+        && (
+          isAdmin()
+          || (toolId == 'video_downloader' && isVideoDownloaderPubliclyAccessible())
+        );
+      allow create: if isValidId(toolId)
+        && isAdmin()
+        && isValidPrivateToolTarget(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(toolId)
+        && isAdmin()
+        && isValidPrivateToolTarget(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(toolId) && isAdmin();
     }
 
     match /movies/{movieId} {

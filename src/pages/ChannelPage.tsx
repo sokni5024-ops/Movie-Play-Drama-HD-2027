@@ -12,6 +12,7 @@ import {
   Copy,
   CreditCard,
   Crown,
+  Download,
   Film,
   Flame,
   Gift,
@@ -116,6 +117,7 @@ import {
 } from '../lib/firestoreService';
 import { sanitizeExternalUrl, sanitizeImageSrc } from '../lib/imageUtils';
 import { getTodayDateKey, isEffectiveSafeMode } from '../lib/quotaGuard';
+import { normalizeVideoDownloaderConfig } from '../lib/videoDownloaderConfig';
 import {
   DEFAULT_CHANNEL_SETTINGS,
   DEFAULT_CONTENT_PROTECTION,
@@ -142,6 +144,7 @@ import { ProtectedVideoPlayerModal } from '../components/ProtectedVideoPlayerMod
 import { SmartImage } from '../components/SmartImage';
 import { SocialInviteShareBar } from '../components/SocialInviteShareBar';
 import { UsageNotesModal } from '../components/UsageNotesModal';
+import { VideoDownloaderModal } from '../components/VideoDownloaderModal';
 import { VipModal } from '../components/VipModal';
 import type {
   AdItem,
@@ -236,6 +239,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const [notifOpen, setNotifOpen] = useState(false);
   const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [notesQuickOpen, setNotesQuickOpen] = useState(false);
+  const [downloaderModalOpen, setDownloaderModalOpen] = useState(false);
   const [preLinkTarget, setPreLinkTarget] = useState<WatchTarget | null>(null);
   const [protectedPlayerState, setProtectedPlayerState] = useState<{
     target: WatchTarget;
@@ -287,6 +291,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const cacheTtl = settings.cacheTtlMinutes || 20;
   const isVip = Boolean(vipSession && vipSession.expiresAtMs > nowMs);
   const coinLabel = settings.coinLabel || 'កាក់មាស';
+  const downloaderCfg = useMemo(
+    () => normalizeVideoDownloaderConfig(settings.videoDownloaderConfig),
+    [settings.videoDownloaderConfig]
+  );
   const rewardCoins = Math.max(0, Number(settings.referralRewardCoins ?? 10) || 0);
   const referralEnabled = settings.referralEnabled !== false;
   const adRewardEnabled = settings.adRewardEnabled !== false;
@@ -1287,6 +1295,25 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               )}
             </button>
 
+            {downloaderCfg.enabled &&
+              downloaderCfg.showInHeader &&
+              ((!downloaderCfg.isHidden && downloaderCfg.accessMode !== 'admin_only') ||
+                Boolean(adminUser)) && (
+                <button
+                  type="button"
+                  onClick={() => setDownloaderModalOpen(true)}
+                  aria-label={downloaderCfg.title}
+                  title={downloaderCfg.title}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">{downloaderCfg.buttonLabel}</span>
+                  {(downloaderCfg.accessMode !== 'public' || downloaderCfg.isHidden) && (
+                    <Lock className="w-3 h-3 shrink-0 opacity-80" />
+                  )}
+                </button>
+              )}
+
             <button
               type="button"
               onClick={() => setNotesModalOpen(true)}
@@ -1558,6 +1585,51 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               ))}
             </div>
           </div>
+
+          {/* Protected Video Downloader Quick Card */}
+          {downloaderCfg.enabled &&
+            downloaderCfg.showInSidebar &&
+            ((!downloaderCfg.isHidden && downloaderCfg.accessMode !== 'admin_only') ||
+              Boolean(adminUser)) && (
+              <div className="rounded-2xl border border-emerald-500/35 bg-white dark:bg-[#17212B] p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                      <Download className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {downloaderCfg.title}
+                      </div>
+                      <div className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        <ShieldCheck className="w-3 h-3 shrink-0" />
+                        <span>Privacy Shield</span>
+                      </div>
+                    </div>
+                  </div>
+                  {(downloaderCfg.accessMode !== 'public' || downloaderCfg.isHidden) && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold shrink-0">
+                      <Lock className="w-2.5 h-2.5" />
+                      {downloaderCfg.isHidden
+                        ? 'Hidden'
+                        : downloaderCfg.accessMode === 'vip_only'
+                        ? 'VIP'
+                        : downloaderCfg.accessMode === 'pin_lock'
+                        ? 'PIN'
+                        : 'Admin'}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDownloaderModalOpen(true)}
+                  className="w-full min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>បើកប្រើលើវេបសាយ</span>
+                </button>
+              </div>
+            )}
 
           {/* Channel Support Contact */}
           {(supportUrl || supportQrSrc) && (
@@ -2850,6 +2922,16 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         settings={settings}
         onOpenVip={() => setVipModalOpen(true)}
         onOpenInvite={() => openWalletModal('invite')}
+      />
+
+      {/* Protected Video Downloader Modal */}
+      <VideoDownloaderModal
+        isOpen={downloaderModalOpen}
+        onClose={() => setDownloaderModalOpen(false)}
+        settings={settings}
+        isVip={isVip}
+        isAdmin={Boolean(adminUser)}
+        onOpenVip={() => setVipModalOpen(true)}
       />
     </div>
   );

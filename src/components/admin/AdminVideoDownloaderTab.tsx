@@ -1,0 +1,672 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Crown,
+  Download,
+  Eye,
+  EyeOff,
+  Globe,
+  Lock,
+  Play,
+  RefreshCw,
+  Save,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import {
+  fetchVideoDownloaderTarget,
+  saveChannelSettings,
+  saveVideoDownloaderTargetAdmin,
+} from '../../lib/firestoreService';
+import {
+  DEFAULT_VIDEO_DOWNLOADER_URL,
+  hashDownloaderPin,
+  isAiStudioEditorUrl,
+  maskUrlForPreview,
+  normalizeVideoDownloaderConfig,
+  sanitizeDownloaderTargetUrl,
+} from '../../lib/videoDownloaderConfig';
+import { VideoDownloaderModal } from '../VideoDownloaderModal';
+import type {
+  ChannelSettings,
+  VideoDownloaderAccessMode,
+  VideoDownloaderConfig,
+} from '../../types/models';
+
+interface AdminVideoDownloaderTabProps {
+  settings: ChannelSettings;
+  onNotify?: (msg: string, tone?: 'success' | 'info' | 'error') => void;
+}
+
+const ACCESS_MODE_OPTIONS: Array<{
+  id: VideoDownloaderAccessMode;
+  label: string;
+  desc: string;
+  icon: React.ReactNode;
+}> = [
+  {
+    id: 'public',
+    label: 'សាធារណៈ (Public)',
+    desc: 'អ្នកទស្សនាទាំងអស់អាចបើកប្រើលើវេបសាយ (បើមិនលាក់)។',
+    icon: <Globe className="w-4 h-4 text-emerald-500" />,
+  },
+  {
+    id: 'vip_only',
+    label: 'សម្រាប់តែ VIP',
+    desc: 'តម្រូវឱ្យមាន VIP Pass សកម្មទើបបើកប្រើបាន។',
+    icon: <Crown className="w-4 h-4 text-amber-500" />,
+  },
+  {
+    id: 'pin_lock',
+    label: 'ចាក់សោ PIN (4–8 ខ្ទង់)',
+    desc: 'តម្រូវឱ្យបញ្ចូលលេខកូដសម្ងាត់មុនពេលបើកប្រើ។',
+    icon: <Lock className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE]" />,
+  },
+  {
+    id: 'admin_only',
+    label: 'សម្រាប់តែ Admin',
+    desc: 'ចាក់សោតំណ និងបិទបាំងទាំងស្រុងពីអ្នកទស្សនាទូទៅ។',
+    icon: <ShieldAlert className="w-4 h-4 text-rose-500" />,
+  },
+];
+
+export const AdminVideoDownloaderTab: React.FC<AdminVideoDownloaderTabProps> = ({
+  settings,
+  onNotify,
+}) => {
+  const [config, setConfig] = useState<VideoDownloaderConfig>(() =>
+    normalizeVideoDownloaderConfig(settings.videoDownloaderConfig)
+  );
+  const [targetUrl, setTargetUrl] = useState(DEFAULT_VIDEO_DOWNLOADER_URL);
+  const [backupUrl, setBackupUrl] = useState('');
+  const [showPrimaryUrl, setShowPrimaryUrl] = useState(false);
+  const [showBackupUrl, setShowBackupUrl] = useState(false);
+
+  const [newPin, setNewPin] = useState('');
+  const [clearPin, setClearPin] = useState(false);
+
+  const [loadingTarget, setLoadingTarget] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [localSuccess, setLocalSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    setConfig(normalizeVideoDownloaderConfig(settings.videoDownloaderConfig));
+  }, [settings.videoDownloaderConfig]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingTarget(true);
+    void fetchVideoDownloaderTarget()
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.targetUrl) {
+          setTargetUrl(res.targetUrl);
+        } else {
+          setTargetUrl(DEFAULT_VIDEO_DOWNLOADER_URL);
+        }
+        setBackupUrl(res?.backupUrl || '');
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTargetUrl(DEFAULT_VIDEO_DOWNLOADER_URL);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingTarget(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const primaryValid = Boolean(sanitizeDownloaderTargetUrl(targetUrl));
+  const backupValid = !backupUrl.trim() || Boolean(sanitizeDownloaderTargetUrl(backupUrl));
+  const primaryIsAiStudio = isAiStudioEditorUrl(targetUrl);
+  const backupIsEmbeddable = Boolean(
+    sanitizeDownloaderTargetUrl(backupUrl) && !isAiStudioEditorUrl(backupUrl)
+  );
+
+  const previewSettings = useMemo<ChannelSettings>(
+    () => ({
+      ...settings,
+      videoDownloaderConfig: config,
+    }),
+    [settings, config]
+  );
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setLocalSuccess(null);
+
+    const cleanPrimary = sanitizeDownloaderTargetUrl(targetUrl);
+    if (!cleanPrimary) {
+      setLocalError('សូមបញ្ចូលតំណ HTTPS ត្រឹមត្រូវសម្រាប់ Primary URL (ឧ. https://...)។');
+      return;
+    }
+    const cleanBackup = backupUrl.trim() ? sanitizeDownloaderTargetUrl(backupUrl) : '';
+    if (backupUrl.trim() && !cleanBackup) {
+      setLocalError('Backup / Deployed URL ត្រូវតែផ្តើមដោយ https:// ។');
+      return;
+    }
+
+    let nextPinHash = clearPin ? '' : config.pinHash;
+    if (newPin.trim()) {
+      if (!/^\d{4,8}$/.test(newPin.trim())) {
+        setLocalError('លេខកូដ PIN ត្រូវតែជាលេខពី ៤ ដល់ ៨ ខ្ទង់។');
+        return;
+      }
+      nextPinHash = await hashDownloaderPin(newPin.trim());
+    }
+
+    if (config.accessMode === 'pin_lock' && !nextPinHash) {
+      setLocalError('សូមកំណត់លេខកូដ PIN (4–8 ខ្ទង់) នៅពេលជ្រើសរើស PIN Lock។');
+      return;
+    }
+
+    const nextConfig = normalizeVideoDownloaderConfig({
+      ...config,
+      pinHash: nextPinHash,
+    });
+
+    setSaving(true);
+    try {
+      await saveVideoDownloaderTargetAdmin({
+        targetUrl: cleanPrimary,
+        backupUrl: cleanBackup,
+      });
+      await saveChannelSettings({
+        ...settings,
+        videoDownloaderConfig: nextConfig,
+      });
+      setConfig(nextConfig);
+      setNewPin('');
+      setClearPin(false);
+      const msg = 'បានរក្សាទុកការកំណត់ Video Downloader និងតំណឯកជនដោយសុវត្ថិភាព!';
+      setLocalSuccess(msg);
+      onNotify?.(msg, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'មិនអាចរក្សាទុកការកំណត់បានទេ។';
+      setLocalError(msg);
+      onNotify?.(msg, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header Banner */}
+      <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <Download className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+              Video Downloader Manager (NTB Downloader)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+              គ្រប់គ្រងតំណ Video Downloader, បើក/បិទ/លាក់ពីមុខវេបសាយ និងកំណត់ប្រព័ន្ធការពារឯកជនភាព។
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setPreviewOpen(true)}
+          className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+        >
+          <Play className="w-4 h-4" />
+          <span>សាកល្បងបើកមើល (Live Preview)</span>
+        </button>
+      </div>
+
+      <form onSubmit={(e) => void handleSave(e)} className="space-y-5">
+        {localError && (
+          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs font-medium text-rose-700 dark:text-rose-200">
+            {localError}
+          </div>
+        )}
+        {localSuccess && (
+          <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs font-medium text-emerald-700 dark:text-emerald-200">
+            {localSuccess}
+          </div>
+        )}
+
+        {/* 1. Master Visibility Toggles */}
+        <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-5 space-y-4">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            ១. ការបើក / បិទ និងការលាក់បាំង (Visibility)
+          </h3>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.enabled}
+                onChange={(e) => setConfig((prev) => ({ ...prev, enabled: e.target.checked }))}
+                className="mt-0.5 w-4 h-4 accent-emerald-600"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  បើកដំណើរការ Feature នេះ
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  បើបិទ អ្នកទស្សនាទូទៅមិនអាចអានតំណ ឬបើកប្រើបានទេ។
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.isHidden}
+                onChange={(e) => setConfig((prev) => ({ ...prev, isHidden: e.target.checked }))}
+                className="mt-0.5 w-4 h-4 accent-rose-600"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  លាក់ប៊ូតុងពីមុខវេបសាយ (Hide from Public)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  លាក់ប៊ូតុងចេញពីអ្នកទស្សនាទូទៅ (នៅតែបើកឃើញសម្រាប់ Admin)។
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.showInHeader}
+                onChange={(e) => setConfig((prev) => ({ ...prev, showInHeader: e.target.checked }))}
+                className="mt-0.5 w-4 h-4 accent-[#0088CC]"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  បង្ហាញលើ Header Bar
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  បង្ហាញប៊ូតុងខ្លីងាយចុចលើរបារខាងលើ។
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.showInSidebar}
+                onChange={(e) => setConfig((prev) => ({ ...prev, showInSidebar: e.target.checked }))}
+                className="mt-0.5 w-4 h-4 accent-[#0088CC]"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  បង្ហាញកាតលើ Sidebar
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  បង្ហាញកាតបើកប្រើរហ័សនៅក្រោមបញ្ជី Categories។
+                </div>
+              </div>
+            </label>
+          </div>
+        </section>
+
+        {/* 2. Private Target URL Vault */}
+        <section className="rounded-2xl border border-emerald-500/35 bg-white dark:bg-[#17212B] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-500" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                ២. តំណឯកជន (Private URL Vault)
+              </h3>
+            </div>
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+              {loadingTarget ? 'Loading...' : maskUrlForPreview(targetUrl)}
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            តំណទាំងនេះត្រូវបានរក្សាទុកដាច់ដោយឡែកក្នុងឯកសារឯកជន (មិនបង្ហាញក្នុង Settings សាធារណៈទេ)។ ប្រសិនបើ Admin បិទ លាក់ ឬកំណត់ Admin Only អ្នកដទៃមិនអាចទាញតំណនេះបានឡើយ។
+          </p>
+
+          {/* Primary URL */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              តំណគោល (Primary HTTPS URL)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type={showPrimaryUrl ? 'text' : 'password'}
+                value={targetUrl}
+                onChange={(e) => setTargetUrl(e.target.value)}
+                placeholder="https://..."
+                autoComplete="off"
+                spellCheck={false}
+                className={`flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border bg-slate-50 dark:bg-[#0E1621] text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                  primaryValid
+                    ? 'border-slate-300 dark:border-white/15 focus:ring-emerald-500/40'
+                    : 'border-rose-500 focus:ring-rose-500/40'
+                }`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPrimaryUrl((v) => !v)}
+                aria-label={showPrimaryUrl ? 'Hide primary URL' : 'Show primary URL'}
+                className="w-10 h-10 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 shrink-0"
+              >
+                {showPrimaryUrl ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+            {!primaryValid && (
+              <p className="text-[11px] text-rose-500">តំណត្រូវតែផ្តើមដោយ https:// ត្រឹមត្រូវ។</p>
+            )}
+          </div>
+
+          {/* Backup / Published Embed URL */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              តំណ Published / Vercel URL (ណែនាំបំផុត · បង្ហាញផ្ទាល់ 100% គ្មាន Address Bar &amp; គ្មាន Remix)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type={showBackupUrl ? 'text' : 'password'}
+                value={backupUrl}
+                onChange={(e) => setBackupUrl(e.target.value)}
+                placeholder="https://your-downloader.run.app ឬ https://your-app.vercel.app"
+                autoComplete="off"
+                spellCheck={false}
+                className={`flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border bg-slate-50 dark:bg-[#0E1621] text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                  backupValid
+                    ? 'border-slate-300 dark:border-white/15 focus:ring-emerald-500/40'
+                    : 'border-rose-500 focus:ring-rose-500/40'
+                }`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowBackupUrl((v) => !v)}
+                aria-label={showBackupUrl ? 'Hide backup URL' : 'Show backup URL'}
+                className="w-10 h-10 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 shrink-0"
+              >
+                {showBackupUrl ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+
+            {(!primaryIsAiStudio && primaryValid) || backupIsEmbeddable ? (
+              <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-[11px] text-emerald-800 dark:text-emerald-200 leading-relaxed">
+                <strong>✓ រួចរាល់សម្រាប់បង្ហាញផ្ទាល់ 100% លើវេបសាយ!</strong>{' '}
+                {primaryIsAiStudio && backupIsEmbeddable
+                  ? 'ប្រព័ន្ធនឹងជ្រើសប្រើ Published URL ដោយស្វ័យប្រវត្តិដើម្បីបង្ហាញ NTB Downloader ភ្លាមៗក្នុងផ្ទាំងវេបសាយ (គ្មាន Address Bar របស់ aistudio.google.com និងគ្មានរបារ Remix)។'
+                  : 'NTB Downloader នឹងបង្ហាញភ្លាមៗក្នុងផ្ទាំងវេបសាយដោយគ្មាន Address Bar និងគ្មានរបារ Remix ឡើយ។'}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3.5 text-[11px] text-rose-800 dark:text-rose-200 leading-relaxed space-y-1.5">
+                <div>
+                  <strong>⚠ Google រារាំងការបង្ហាញផ្ទាល់ (<code className="font-mono">X-Frame-Options: DENY</code>):</strong>{' '}
+                  តំណ <code className="font-mono">aistudio.google.com/apps/...</code> ត្រូវបាន Google ចាក់សោមិនឱ្យដាក់ក្នុង Frame និងបង្ខំឱ្យ Login។
+                </div>
+                <ol className="list-decimal list-inside space-y-0.5">
+                  <li>បើក Project <strong>NTB Downloader</strong> ក្នុង AI Studio → ចុច <strong>Share / Deploy</strong></li>
+                  <li>ចម្លងតំណ App ដែលបាន Publish (ឧ. <code className="font-mono">*.run.app</code> ឬ <code className="font-mono">*.vercel.app</code>)</li>
+                  <li>បិទភ្ជាប់ក្នុងប្រអប់ខាងលើ ហើយចុច <strong>រក្សាទុក (Save)</strong> — វានឹងបង្ហាញផ្ទាល់ក្នុងផ្ទាំងវេបសាយតែម្តង!</li>
+                </ol>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 3. Access Gate & PIN Lock */}
+        <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-5 space-y-4">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            ៣. សិទ្ធិចូលប្រើប្រាស់ (Access Gate)
+          </h3>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {ACCESS_MODE_OPTIONS.map((opt) => {
+              const selected = config.accessMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setConfig((prev) => ({ ...prev, accessMode: opt.id }))}
+                  className={`text-left p-3.5 rounded-xl border transition-all ${
+                    selected
+                      ? 'border-[#0088CC] bg-[#0088CC]/10 ring-1 ring-[#0088CC]/40'
+                      : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] hover:border-slate-300 dark:hover:border-white/20'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                    {opt.icon}
+                    <span>{opt.label}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">{opt.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          {config.accessMode === 'pin_lock' && (
+            <div className="rounded-xl border border-[#0088CC]/30 bg-[#0088CC]/5 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  កំណត់លេខកូដ PIN (4–8 ខ្ទង់ · រក្សាទុកជា One-Way Hash)
+                </div>
+                {config.pinHash && !clearPin && (
+                  <button
+                    type="button"
+                    onClick={() => setClearPin(true)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    លុប PIN ចាស់
+                  </button>
+                )}
+              </div>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                value={newPin}
+                onChange={(e) => {
+                  setClearPin(false);
+                  setNewPin(e.target.value.replace(/\D/g, '').slice(0, 8));
+                }}
+                placeholder={
+                  config.pinHash && !clearPin
+                    ? 'PIN ត្រូវបានកំណត់រួច (បញ្ចូលថ្មីបើចង់ប្តូរ)'
+                    : 'បញ្ចូលលេខកូដ 4–8 ខ្ទង់ (ឧ. 2027)'
+                }
+                className="w-full sm:max-w-xs px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0E1621] font-mono text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0088CC]"
+              />
+              {config.pinHash && !clearPin && !newPin && (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                  PIN ចាស់កំពុងដំណើរការ។ មិនបាច់បញ្ចូលម្តងទៀតទេបើមិនចង់ផ្លាស់ប្តូរ។
+                </p>
+              )}
+              {clearPin && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                  PIN ចាស់នឹងត្រូវលុប — សូមបញ្ចូល PIN ថ្មីមុនពេល Save។
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* 4. Privacy Shield Protections */}
+        <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-5 space-y-4">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            ៤. ប្រព័ន្ធការពារ និងបិទបាំងឯកជនភាព (Privacy Shield)
+          </h3>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.hideUrlBar}
+                onChange={(e) => setConfig((prev) => ({ ...prev, hideUrlBar: e.target.checked }))}
+                className="mt-0.5 w-4 h-4 accent-emerald-600"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  លាក់របារតំណ URL (Mask URL)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  មិនបង្ហាញតំណប្រភពលើក្បាលផ្ទាំង ឬ hover link ឡើយ។
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.stripAssistantParams}
+                onChange={(e) =>
+                  setConfig((prev) => ({ ...prev, stripAssistantParams: e.target.checked }))
+                }
+                className="mt-0.5 w-4 h-4 accent-emerald-600"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  លុបប៉ារ៉ាម៉ែត្រ Assistant / Preview
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  ដក showAssistant និង showPreview ចេញដោយស្វ័យប្រវត្តិពេលបើក។
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.blockContextMenu}
+                onChange={(e) =>
+                  setConfig((prev) => ({ ...prev, blockContextMenu: e.target.checked }))
+                }
+                className="mt-0.5 w-4 h-4 accent-emerald-600"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  ទប់ស្កាត់ Right-Click, Copy &amp; Inspect
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  បិទម៉ឺនុយចុចស្តាំ, Ctrl+C/U/S និង F12 ក្នុងផ្ទាំង Downloader។
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.blurOnInactive}
+                onChange={(e) =>
+                  setConfig((prev) => ({ ...prev, blurOnInactive: e.target.checked }))
+                }
+                className="mt-0.5 w-4 h-4 accent-emerald-600"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  បាំងអេក្រង់ស្វ័យប្រវត្តិពេលប្តូរ Tab (Auto-Blur Veil)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  បិទបាំងផ្ទាំងឱ្យព្រិលភ្លាមៗពេលអ្នកប្រើចាកចេញពីផ្ទាំងវេបសាយ។
+                </div>
+              </div>
+            </label>
+          </div>
+        </section>
+
+        {/* 5. Branding & Labels */}
+        <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-5 space-y-4">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            ៥. ឈ្មោះ និងសារបង្ហាញលើវេបសាយ (Labels)
+          </h3>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                ឈ្មោះឧបករណ៍ (Title)
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                value={config.title}
+                onChange={(e) => setConfig((prev) => ({ ...prev, title: e.target.value }))}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0088CC]"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                អក្សរលើប៊ូតុង (Button Label)
+              </label>
+              <input
+                type="text"
+                maxLength={40}
+                value={config.buttonLabel}
+                onChange={(e) => setConfig((prev) => ({ ...prev, buttonLabel: e.target.value }))}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0088CC]"
+              />
+            </div>
+
+            <div className="space-y-1 sm:col-span-2">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                ពាក្យពណ៌នាខ្លី (Subtitle)
+              </label>
+              <input
+                type="text"
+                maxLength={160}
+                value={config.subtitle}
+                onChange={(e) => setConfig((prev) => ({ ...prev, subtitle: e.target.value }))}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0088CC]"
+              />
+            </div>
+
+            <div className="space-y-1 sm:col-span-2">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                សារឯកជនភាពខាងក្រោម (Privacy Notice)
+              </label>
+              <textarea
+                rows={2}
+                maxLength={300}
+                value={config.privacyNotice}
+                onChange={(e) => setConfig((prev) => ({ ...prev, privacyNotice: e.target.value }))}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0088CC]"
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Save Bar */}
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          <button
+            type="button"
+            onClick={() => setPreviewOpen(true)}
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-[#17212B] text-slate-800 dark:text-slate-100 text-xs font-bold hover:bg-slate-50 dark:hover:bg-white/5 transition-colors"
+          >
+            <Play className="w-4 h-4 text-emerald-500" />
+            <span>សាកល្បងបើកមើល</span>
+          </button>
+
+          <button
+            type="submit"
+            disabled={saving || loadingTarget}
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs sm:text-sm font-bold shadow-sm transition-colors disabled:opacity-50"
+          >
+            {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+            <span>{saving ? 'កំពុងរក្សាទុក...' : 'រក្សាទុកការកំណត់ (Save)'}</span>
+          </button>
+        </div>
+      </form>
+
+      {/* Live Preview Modal inside Admin Manager */}
+      <VideoDownloaderModal
+        isOpen={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        settings={previewSettings}
+        isVip={true}
+        isAdmin={true}
+      />
+    </div>
+  );
+};

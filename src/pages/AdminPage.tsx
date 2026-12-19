@@ -66,6 +66,7 @@ import { AdminDashboardTab } from '../components/admin/AdminDashboardTab';
 import { AdminMonetizationTab } from '../components/admin/AdminMonetizationTab';
 import { AdminMoviesTab } from '../components/admin/AdminMoviesTab';
 import { AdminNotificationsTab } from '../components/admin/AdminNotificationsTab';
+import { AdminVideoDownloaderTab } from '../components/admin/AdminVideoDownloaderTab';
 import { AdminVipTab } from '../components/admin/AdminVipTab';
 import { evaluateCoinDiscountEvent } from '../lib/coinDiscountEngine';
 import type {
@@ -98,6 +99,7 @@ type AdminTab =
   | 'events'
   | 'annual_events'
   | 'antifraud'
+  | 'downloader'
   | 'notifications'
   | 'backup';
 
@@ -453,6 +455,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
       badge: openFraudAlertCount,
     },
     {
+      id: 'downloader',
+      label: 'Video Downloader (NTB)',
+      icon: <Download className="w-4 h-4" />,
+    },
+    {
       id: 'notifications',
       label: 'Notifications',
       icon: <Bell className="w-4 h-4" />,
@@ -744,6 +751,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
             settings={settings}
             fraudAlerts={fraudAlerts}
             wallets={wallets}
+          />
+        )}
+
+        {activeTab === 'downloader' && (
+          <AdminVideoDownloaderTab
+            settings={settings}
+            onNotify={handleAdminNotify}
           />
         )}
 

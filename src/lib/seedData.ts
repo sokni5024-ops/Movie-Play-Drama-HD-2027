@@ -501,6 +501,23 @@ export const DEFAULT_CHANNEL_SETTINGS: ChannelSettings = {
   communityReviewMinutes: 60,
   annualSubscriptionDiscount: DEFAULT_ANNUAL_SUBSCRIPTION_DISCOUNT,
   annualCoinGiveaway: DEFAULT_ANNUAL_COIN_GIVEAWAY,
+  videoDownloaderConfig: {
+    enabled: true,
+    isHidden: false,
+    title: 'NTB Downloader',
+    subtitle: 'ឧបករណ៍ទាញយកវីដេអូសុវត្ថិភាព · Protected Tool',
+    buttonLabel: 'Downloader',
+    accessMode: 'public',
+    pinHash: '',
+    hideUrlBar: true,
+    stripAssistantParams: true,
+    blockContextMenu: true,
+    blurOnInactive: true,
+    showInHeader: true,
+    showInSidebar: true,
+    privacyNotice:
+      'តំណប្រភព និងទិន្នន័យឯកជនភាពត្រូវបានការពារ និងលាក់បាំងដោយប្រព័ន្ធ Privacy Shield។',
+  },
 };
 
 export const STARTER_MOVIES: Array<Omit<Movie, 'createdAt' | 'updatedAt'>> = [

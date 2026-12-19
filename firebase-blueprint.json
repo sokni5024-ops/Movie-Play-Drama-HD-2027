@@ -61,6 +61,7 @@
         "annualSubscriptionDiscount": { "type": "object" },
         "annualCoinGiveaway": { "type": "object" },
         "showDirectWatchButtons": { "type": "boolean" },
+        "videoDownloaderConfig": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -629,6 +630,17 @@
         "executedAtMs",
         "createdAt"
       ]
+    },
+    "PrivateToolTarget": {
+      "title": "PrivateToolTarget",
+      "description": "Protected HTTPS target and optional backup URL for private embedded tools such as Video Downloader.",
+      "type": "object",
+      "properties": {
+        "targetUrl": { "type": "string", "maxLength": 1000 },
+        "backupUrl": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetUrl", "updatedAt"]
     }
   },
   "firestore": {
@@ -711,6 +723,10 @@
     "/annual_giveaway_rounds/{roundId}": {
       "schema": { "$ref": "#/entities/AnnualGiveawayRound" },
       "description": "Year-end Gold Coin giveaway distribution records."
+    },
+    "/private_tools/{toolId}": {
+      "schema": { "$ref": "#/entities/PrivateToolTarget" },
+      "description": "Protected private tool URL vault locked when disabled, hidden, or set to admin_only."
     }
   }
 }

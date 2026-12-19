@@ -59,6 +59,10 @@ import {
   sanitizeAdRewardRandomConfig,
   type AdRewardRollResult,
 } from './adRewardEngine';
+import {
+  normalizeVideoDownloaderConfig,
+  sanitizeDownloaderTargetUrl,
+} from './videoDownloaderConfig';
 import type {
   AdItem,
   AnnouncementItem,
@@ -84,6 +88,7 @@ import type {
   SecurityAlertEventType,
   SponsorItem,
   UserWallet,
+  VideoDownloaderPrivateTarget,
   VideoProvider,
   VipPassItem,
   VipPlanType,
@@ -433,11 +438,61 @@ export async function saveChannelSettings(settings: ChannelSettings): Promise<vo
       annualCoinGiveaway: normalizeAnnualGiveaway(
         settings.annualCoinGiveaway || DEFAULT_ANNUAL_COIN_GIVEAWAY
       ),
+      ...(settings.videoDownloaderConfig
+        ? {
+            videoDownloaderConfig: normalizeVideoDownloaderConfig(
+              settings.videoDownloaderConfig
+            ),
+          }
+        : {}),
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'settings', 'channel'), payload);
     trackFirestoreOps({ writes: 1 });
     clearAllCachedCollections();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchVideoDownloaderTarget(): Promise<VideoDownloaderPrivateTarget | null> {
+  const path = 'private_tools/video_downloader';
+  try {
+    const snap = await getDoc(doc(db, 'private_tools', 'video_downloader'));
+    trackFirestoreOps({ reads: 1 });
+    if (!snap.exists()) return null;
+    const data = snap.data() as Partial<VideoDownloaderPrivateTarget>;
+    const targetUrl = sanitizeDownloaderTargetUrl(data.targetUrl || '');
+    const backupUrl = sanitizeDownloaderTargetUrl(data.backupUrl || '');
+    if (!targetUrl && !backupUrl) return null;
+    return {
+      targetUrl,
+      backupUrl,
+      updatedAt: data.updatedAt,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+    return null;
+  }
+}
+
+export async function saveVideoDownloaderTargetAdmin(params: {
+  targetUrl: string;
+  backupUrl?: string;
+}): Promise<void> {
+  const cleanTarget = sanitizeDownloaderTargetUrl(params.targetUrl);
+  const cleanBackup = sanitizeDownloaderTargetUrl(params.backupUrl || '');
+  if (!cleanTarget) {
+    throw new Error('សូមបញ្ចូលតំណ HTTPS ត្រឹមត្រូវ (ឧ. https://...)។');
+  }
+  const path = 'private_tools/video_downloader';
+  try {
+    await setDoc(doc(db, 'private_tools', 'video_downloader'), {
+      targetUrl: cleanTarget,
+      backupUrl: cleanBackup,
+      updatedAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

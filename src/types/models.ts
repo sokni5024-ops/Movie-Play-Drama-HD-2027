@@ -441,7 +441,33 @@ export interface ChannelSettings {
   communityReviewMinutes?: number;
   annualSubscriptionDiscount?: AnnualSubscriptionDiscountConfig;
   annualCoinGiveaway?: AnnualCoinGiveawayConfig;
+  videoDownloaderConfig?: VideoDownloaderConfig;
   showDirectWatchButtons?: boolean;
+  updatedAt?: Timestamp | number | string;
+}
+
+export type VideoDownloaderAccessMode = 'public' | 'vip_only' | 'pin_lock' | 'admin_only';
+
+export interface VideoDownloaderConfig {
+  enabled: boolean;
+  isHidden: boolean;
+  title: string;
+  subtitle: string;
+  buttonLabel: string;
+  accessMode: VideoDownloaderAccessMode;
+  pinHash: string;
+  hideUrlBar: boolean;
+  stripAssistantParams: boolean;
+  blockContextMenu: boolean;
+  blurOnInactive: boolean;
+  showInHeader: boolean;
+  showInSidebar: boolean;
+  privacyNotice: string;
+}
+
+export interface VideoDownloaderPrivateTarget {
+  targetUrl: string;
+  backupUrl?: string;
   updatedAt?: Timestamp | number | string;
 }
 
