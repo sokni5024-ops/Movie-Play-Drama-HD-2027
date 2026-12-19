@@ -9,6 +9,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -88,6 +89,7 @@ import type {
   SecurityAlertEventType,
   SponsorItem,
   UserWallet,
+  VideoDownloaderDailyUsage,
   VideoDownloaderPrivateTarget,
   VideoProvider,
   VipPassItem,
@@ -495,6 +497,164 @@ export async function saveVideoDownloaderTargetAdmin(params: {
     trackFirestoreOps({ writes: 1 });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function quickToggleVideoDownloaderLock(
+  settings: ChannelSettings,
+  unlockForUsers: boolean
+): Promise<void> {
+  const current = normalizeVideoDownloaderConfig(settings.videoDownloaderConfig);
+  const next = normalizeVideoDownloaderConfig({
+    ...current,
+    enabled: unlockForUsers ? true : current.enabled,
+    isHidden: unlockForUsers ? false : true,
+    accessMode: unlockForUsers
+      ? current.accessMode === 'admin_only'
+        ? 'public'
+        : current.accessMode
+      : 'admin_only',
+  });
+  await saveChannelSettings({
+    ...settings,
+    videoDownloaderConfig: next,
+  });
+}
+
+function getSafeVisitorDeviceId(raw: string): string {
+  const cleaned = (raw || 'guest').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return cleaned || 'guest';
+}
+
+export function subscribeDownloaderDailyUsage(
+  dateKey: string,
+  onData: (usage: VideoDownloaderDailyUsage) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const ref = doc(db, 'downloader_daily_usage', dateKey);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      trackFirestoreOps({ reads: 1 });
+      if (!snap.exists()) {
+        onData({ dateKey, usedCount: 0 });
+        return;
+      }
+      const d = snap.data() as Partial<VideoDownloaderDailyUsage>;
+      onData({
+        dateKey,
+        usedCount: typeof d.usedCount === 'number' && d.usedCount >= 0 ? Math.floor(d.usedCount) : 0,
+        updatedAt: d.updatedAt,
+      });
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
+}
+
+export async function resetDownloaderDailyUsageAdmin(dateKey: string): Promise<void> {
+  const path = `downloader_daily_usage/${dateKey}`;
+  try {
+    await setDoc(doc(db, 'downloader_daily_usage', dateKey), {
+      dateKey,
+      usedCount: 0,
+      updatedAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export interface DownloaderAdmissionResult {
+  allowed: boolean;
+  usedCount: number;
+  limit: number;
+  alreadyAdmittedToday: boolean;
+}
+
+export async function admitDownloaderDailyVisitor(params: {
+  deviceId: string;
+  dailyMaxUsers: number;
+  limitEnabled: boolean;
+}): Promise<DownloaderAdmissionResult> {
+  const dateKey = getTodayDateKey();
+  const safeDeviceId = getSafeVisitorDeviceId(params.deviceId);
+  const limit = Math.max(1, Math.min(100000, Math.round(params.dailyMaxUsers || 100)));
+  const localSlotKey = `ntb_vd_slot_${dateKey}_${safeDeviceId}`;
+  const usageRef = doc(db, 'downloader_daily_usage', dateKey);
+  const visitId = `${dateKey}_${safeDeviceId}`;
+  const visitRef = doc(db, 'downloader_daily_visitors', visitId);
+
+  // Fast path if already admitted earlier today (zero extra writes!)
+  if (typeof window !== 'undefined' && window.localStorage.getItem(localSlotKey) === '1') {
+    try {
+      const snap = await getDoc(usageRef);
+      trackFirestoreOps({ reads: 1 });
+      const used = snap.exists() ? Math.floor(Number(snap.data()?.usedCount || 0)) : 1;
+      return { allowed: true, usedCount: used, limit, alreadyAdmittedToday: true };
+    } catch {
+      return { allowed: true, usedCount: 1, limit, alreadyAdmittedToday: true };
+    }
+  }
+
+  try {
+    const result = await runTransaction(db, async (tx) => {
+      const [visitSnap, usageSnap] = await Promise.all([tx.get(visitRef), tx.get(usageRef)]);
+      const currentUsed = usageSnap.exists()
+        ? Math.max(0, Math.floor(Number(usageSnap.data()?.usedCount || 0)))
+        : 0;
+
+      if (visitSnap.exists()) {
+        return {
+          allowed: true,
+          usedCount: currentUsed,
+          limit,
+          alreadyAdmittedToday: true,
+        };
+      }
+
+      if (params.limitEnabled && currentUsed >= limit) {
+        return {
+          allowed: false,
+          usedCount: currentUsed,
+          limit,
+          alreadyAdmittedToday: false,
+        };
+      }
+
+      tx.set(visitRef, {
+        dateKey,
+        deviceId: safeDeviceId,
+        createdAt: serverTimestamp(),
+      });
+      tx.set(usageRef, {
+        dateKey,
+        usedCount: currentUsed + 1,
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        allowed: true,
+        usedCount: currentUsed + 1,
+        limit,
+        alreadyAdmittedToday: false,
+      };
+    });
+
+    trackFirestoreOps({ reads: 2, writes: result.alreadyAdmittedToday ? 0 : result.allowed ? 2 : 0 });
+    if (result.allowed && typeof window !== 'undefined') {
+      window.localStorage.setItem(localSlotKey, '1');
+    }
+    return result;
+  } catch (error) {
+    // Do not completely break Downloader for users if transient network error occurs when limit is OFF
+    if (!params.limitEnabled) {
+      return { allowed: true, usedCount: 0, limit, alreadyAdmittedToday: false };
+    }
+    handleFirestoreError(error, OperationType.WRITE, `downloader_daily_usage/${dateKey}`);
+    return { allowed: false, usedCount: limit, limit, alreadyAdmittedToday: false };
   }
 }
 

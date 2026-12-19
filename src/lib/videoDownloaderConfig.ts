@@ -22,6 +22,9 @@ export const DEFAULT_VIDEO_DOWNLOADER_CONFIG: VideoDownloaderConfig = {
   showInSidebar: true,
   privacyNotice:
     'តំណប្រភព និងទិន្នន័យឯកជនភាពត្រូវបានការពារ និងលាក់បាំងដោយប្រព័ន្ធ Privacy Shield។',
+  dailyUserLimitEnabled: false,
+  dailyMaxUsers: 100,
+  vipBypassDailyLimit: true,
 };
 
 const VALID_ACCESS_MODES = new Set<VideoDownloaderAccessMode>([
@@ -72,6 +75,12 @@ export function normalizeVideoDownloaderConfig(
       typeof base.privacyNotice === 'string' && base.privacyNotice.trim()
         ? base.privacyNotice.trim().slice(0, 300)
         : DEFAULT_VIDEO_DOWNLOADER_CONFIG.privacyNotice,
+    dailyUserLimitEnabled: Boolean(base.dailyUserLimitEnabled),
+    dailyMaxUsers:
+      typeof base.dailyMaxUsers === 'number' && Number.isFinite(base.dailyMaxUsers)
+        ? Math.min(100000, Math.max(1, Math.round(base.dailyMaxUsers)))
+        : 100,
+    vipBypassDailyLimit: base.vipBypassDailyLimit !== false,
   };
 }
 

@@ -641,6 +641,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["targetUrl", "updatedAt"]
+    },
+    "VideoDownloaderDailyUsage": {
+      "title": "VideoDownloaderDailyUsage",
+      "description": "Automatic daily unique visitor counter for Video Downloader access limit (resets by YYYY-MM-DD key).",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "maxLength": 10 },
+        "usedCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "usedCount", "updatedAt"]
+    },
+    "VideoDownloaderVisitor": {
+      "title": "VideoDownloaderVisitor",
+      "description": "Per-device daily slot claim preventing duplicate counts in downloader_daily_usage.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "maxLength": 10 },
+        "deviceId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "deviceId", "createdAt"]
     }
   },
   "firestore": {
@@ -727,6 +749,14 @@
     "/private_tools/{toolId}": {
       "schema": { "$ref": "#/entities/PrivateToolTarget" },
       "description": "Protected private tool URL vault locked when disabled, hidden, or set to admin_only."
+    },
+    "/downloader_daily_usage/{dateKey}": {
+      "schema": { "$ref": "#/entities/VideoDownloaderDailyUsage" },
+      "description": "Daily unique user count for Video Downloader access limiting."
+    },
+    "/downloader_daily_visitors/{visitId}": {
+      "schema": { "$ref": "#/entities/VideoDownloaderVisitor" },
+      "description": "Unique daily device admission records ({dateKey}_{deviceId})."
     }
   }
 }

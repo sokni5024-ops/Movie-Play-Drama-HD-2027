@@ -31,6 +31,7 @@ import {
   Sparkles,
   Sun,
   Timer,
+  Unlock,
   UserPlus,
   Users,
   X,
@@ -98,6 +99,7 @@ import {
   incrementPromoClicks,
   incrementSponsorClicks,
   lookupVipPassByCode,
+  quickToggleVideoDownloaderLock,
   readCachedWallet,
   reportSecurityViolation,
   subscribeAds,
@@ -240,6 +242,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [notesQuickOpen, setNotesQuickOpen] = useState(false);
   const [downloaderModalOpen, setDownloaderModalOpen] = useState(false);
+  const [togglingDownloaderLock, setTogglingDownloaderLock] = useState(false);
   const [preLinkTarget, setPreLinkTarget] = useState<WatchTarget | null>(null);
   const [protectedPlayerState, setProtectedPlayerState] = useState<{
     target: WatchTarget;
@@ -1304,10 +1307,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   onClick={() => setDownloaderModalOpen(true)}
                   aria-label={downloaderCfg.title}
                   title={downloaderCfg.title}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                  className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
                 >
                   <Download className="w-4 h-4 shrink-0" />
-                  <span className="hidden sm:inline">{downloaderCfg.buttonLabel}</span>
+                  <span>{downloaderCfg.buttonLabel}</span>
                   {(downloaderCfg.accessMode !== 'public' || downloaderCfg.isHidden) && (
                     <Lock className="w-3 h-3 shrink-0 opacity-80" />
                   )}
@@ -2366,12 +2369,71 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 ))}
               </div>
 
-              {effectiveSafeMode && (
-                <div className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>Fast Cached Mode</span>
-                </div>
-              )}
+              <div className="flex items-center gap-2 flex-wrap">
+                {downloaderCfg.enabled &&
+                  ((!downloaderCfg.isHidden && downloaderCfg.accessMode !== 'admin_only') ||
+                    Boolean(adminUser)) && (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDownloaderModalOpen(true)}
+                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-xs font-bold whitespace-nowrap transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5 shrink-0" />
+                        <span>{downloaderCfg.buttonLabel}</span>
+                        {downloaderCfg.isHidden || downloaderCfg.accessMode === 'admin_only' ? (
+                          <Lock className="w-3 h-3 text-amber-500 shrink-0" />
+                        ) : null}
+                      </button>
+
+                      {Boolean(adminUser) && (
+                        <button
+                          type="button"
+                          disabled={togglingDownloaderLock}
+                          onClick={() => {
+                            const unlocked =
+                              downloaderCfg.enabled &&
+                              !downloaderCfg.isHidden &&
+                              downloaderCfg.accessMode !== 'admin_only';
+                            setTogglingDownloaderLock(true);
+                            void quickToggleVideoDownloaderLock(settings, !unlocked).finally(() =>
+                              setTogglingDownloaderLock(false)
+                            );
+                          }}
+                          title="ចុចបិទ/បើកសោរ Downloader ឱ្យ User ប្រើ"
+                          className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border whitespace-nowrap transition-colors disabled:opacity-50 ${
+                            downloaderCfg.enabled &&
+                            !downloaderCfg.isHidden &&
+                            downloaderCfg.accessMode !== 'admin_only'
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                              : 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {downloaderCfg.enabled &&
+                          !downloaderCfg.isHidden &&
+                          downloaderCfg.accessMode !== 'admin_only' ? (
+                            <>
+                              <Unlock className="w-3 h-3" />
+                              <span>បើកឱ្យ User</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3 h-3" />
+                              <span>ដោះសោរ</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                {effectiveSafeMode && (
+                  <div className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>Fast Cached Mode</span>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Mobile Horizontal Category Bar (Official Feed only) */}
@@ -2931,6 +2993,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         settings={settings}
         isVip={isVip}
         isAdmin={Boolean(adminUser)}
+        deviceId={deviceId}
         onOpenVip={() => setVipModalOpen(true)}
       />
     </div>

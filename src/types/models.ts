@@ -463,6 +463,15 @@ export interface VideoDownloaderConfig {
   showInHeader: boolean;
   showInSidebar: boolean;
   privacyNotice: string;
+  dailyUserLimitEnabled?: boolean;
+  dailyMaxUsers?: number;
+  vipBypassDailyLimit?: boolean;
+}
+
+export interface VideoDownloaderDailyUsage {
+  dateKey: string;
+  usedCount: number;
+  updatedAt?: Timestamp | number | string;
 }
 
 export interface VideoDownloaderPrivateTarget {

@@ -330,7 +330,8 @@ service cloud.firestore {
           'enabled', 'isHidden', 'title', 'subtitle', 'buttonLabel',
           'accessMode', 'pinHash', 'hideUrlBar', 'stripAssistantParams',
           'blockContextMenu', 'blurOnInactive', 'showInHeader', 'showInSidebar',
-          'privacyNotice'
+          'privacyNotice', 'dailyUserLimitEnabled', 'dailyMaxUsers',
+          'vipBypassDailyLimit'
         ])
         && data.videoDownloaderConfig.enabled is bool
         && data.videoDownloaderConfig.isHidden is bool
@@ -347,7 +348,14 @@ service cloud.firestore {
         && data.videoDownloaderConfig.showInHeader is bool
         && data.videoDownloaderConfig.showInSidebar is bool
         && isValidString(data.videoDownloaderConfig.privacyNotice, 0, 300)
+        && isOptionalBool(data.videoDownloaderConfig, 'dailyUserLimitEnabled')
+        && isOptionalNumber(data.videoDownloaderConfig, 'dailyMaxUsers', 1, 100000)
+        && isOptionalBool(data.videoDownloaderConfig, 'vipBypassDailyLimit')
       );
+    }
+
+    function isValidDateKey(val) {
+      return val is string && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
     }
 
     function isValidPrivateToolTarget(data) {
@@ -1029,6 +1037,44 @@ service cloud.firestore {
         && isValidPrivateToolTarget(incoming())
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(toolId) && isAdmin();
+    }
+
+    match /downloader_daily_usage/{dateKey} {
+      allow get: if isValidDateKey(dateKey);
+      allow list: if isAdmin();
+      allow create: if isValidDateKey(dateKey)
+        && incoming().keys().hasAll(['dateKey', 'usedCount', 'updatedAt'])
+        && incoming().keys().hasOnly(['dateKey', 'usedCount', 'updatedAt'])
+        && incoming().dateKey == dateKey
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().usedCount is int && incoming().usedCount >= 0 && incoming().usedCount <= 100000)
+          || incoming().usedCount == 1
+        );
+      allow update: if isValidDateKey(dateKey)
+        && incoming().keys().hasAll(['dateKey', 'usedCount', 'updatedAt'])
+        && incoming().keys().hasOnly(['dateKey', 'usedCount', 'updatedAt'])
+        && incoming().dateKey == dateKey
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().usedCount is int && incoming().usedCount >= 0 && incoming().usedCount <= 100000)
+          || (incoming().usedCount == existing().usedCount + 1 && incoming().usedCount <= 100000)
+        );
+      allow delete: if isValidDateKey(dateKey) && isAdmin();
+    }
+
+    match /downloader_daily_visitors/{visitId} {
+      allow get: if isValidId(visitId);
+      allow list: if isAdmin();
+      allow create: if isValidId(visitId)
+        && incoming().keys().hasAll(['dateKey', 'deviceId', 'createdAt'])
+        && incoming().keys().hasOnly(['dateKey', 'deviceId', 'createdAt'])
+        && isValidDateKey(incoming().dateKey)
+        && isValidId(incoming().deviceId)
+        && visitId == incoming().dateKey + '_' + incoming().deviceId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(visitId) && isAdmin();
     }
 
     match /movies/{movieId} {

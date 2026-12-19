@@ -10,9 +10,15 @@ import {
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  Unlock,
+  Users,
   X,
 } from 'lucide-react';
-import { fetchVideoDownloaderTarget } from '../lib/firestoreService';
+import {
+  admitDownloaderDailyVisitor,
+  fetchVideoDownloaderTarget,
+  quickToggleVideoDownloaderLock,
+} from '../lib/firestoreService';
 import {
   buildProtectedLaunchUrl,
   isAiStudioEditorUrl,
@@ -28,6 +34,7 @@ interface VideoDownloaderModalProps {
   settings: ChannelSettings;
   isVip: boolean;
   isAdmin: boolean;
+  deviceId?: string;
   onOpenVip?: () => void;
 }
 
@@ -37,6 +44,7 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
   settings,
   isVip,
   isAdmin,
+  deviceId = 'guest',
   onOpenVip,
 }) => {
   const cfg = useMemo(
@@ -52,6 +60,19 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
   const [embedUrl, setEmbedUrl] = useState('');
   const [viewMode, setViewMode] = useState<'builtin' | 'embed'>('builtin');
   const [checkingTarget, setCheckingTarget] = useState(false);
+
+  const [dailyStatus, setDailyStatus] = useState<{
+    checking: boolean;
+    allowed: boolean;
+    usedCount: number;
+    limit: number;
+  }>({
+    checking: false,
+    allowed: true,
+    usedCount: 0,
+    limit: cfg.dailyMaxUsers || 100,
+  });
+  const [togglingLock, setTogglingLock] = useState(false);
 
   const [deviceMode, setDeviceMode] = useState<'desktop' | 'mobile'>('desktop');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -86,10 +107,77 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
     setFrameLoaded(false);
   }, [isOpen]);
 
+  // Check daily visitor limit atomically for non-admins (and count unique visitors even if limit is off)
+  useEffect(() => {
+    if (!canAccess) return;
+    const limitEnabled = Boolean(cfg.dailyUserLimitEnabled);
+    const vipBypass = isVip && cfg.vipBypassDailyLimit !== false;
+    if (isAdmin || vipBypass) {
+      setDailyStatus({
+        checking: false,
+        allowed: true,
+        usedCount: 0,
+        limit: cfg.dailyMaxUsers || 100,
+      });
+      return;
+    }
+
+    let cancelled = false;
+    setDailyStatus((prev) => ({
+      ...prev,
+      checking: limitEnabled,
+      limit: cfg.dailyMaxUsers || 100,
+    }));
+
+    void admitDownloaderDailyVisitor({
+      deviceId,
+      dailyMaxUsers: cfg.dailyMaxUsers || 100,
+      limitEnabled,
+    }).then((res) => {
+      if (cancelled) return;
+      setDailyStatus({
+        checking: false,
+        allowed: limitEnabled ? res.allowed : true,
+        usedCount: res.usedCount,
+        limit: res.limit,
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canAccess, isAdmin, isVip, deviceId, cfg.dailyUserLimitEnabled, cfg.dailyMaxUsers, cfg.vipBypassDailyLimit]);
+
+  const isDailyLimitBlocked =
+    !isAdmin &&
+    !(isVip && cfg.vipBypassDailyLimit !== false) &&
+    Boolean(cfg.dailyUserLimitEnabled) &&
+    !dailyStatus.checking &&
+    !dailyStatus.allowed;
+
+  const isUnlockedForUsers =
+    cfg.enabled && !cfg.isHidden && cfg.accessMode !== 'admin_only';
+
+  const handleAdminToggleLock = async () => {
+    if (!isAdmin || togglingLock) return;
+    setTogglingLock(true);
+    try {
+      await quickToggleVideoDownloaderLock(settings, !isUnlockedForUsers);
+      setShieldNotice(
+        !isUnlockedForUsers
+          ? 'បានដោះសោរ! ឥឡូវ User ទាំងអស់អាចឃើញ និងប្រើ Video Downloader បានហើយ។'
+          : 'បានចាក់សោរ! Video Downloader ត្រូវបានលាក់ពី User ទូទៅ។'
+      );
+      window.setTimeout(() => setShieldNotice(null), 3200);
+    } finally {
+      setTogglingLock(false);
+    }
+  };
+
   // Check if Admin configured a safe non-AI-Studio published URL; otherwise run Built-in Live mode
   // (NEVER exposes or redirects to aistudio.google.com/apps/... so nobody can click Remix or clone!)
   useEffect(() => {
-    if (!canAccess) return;
+    if (!canAccess || isDailyLimitBlocked) return;
     let cancelled = false;
     setCheckingTarget(true);
 
@@ -122,7 +210,7 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [canAccess, cfg.stripAssistantParams]);
+  }, [canAccess, isDailyLimitBlocked, cfg.stripAssistantParams]);
 
   // Privacy Veil: blur workspace when switching tabs or losing focus
   useEffect(() => {
@@ -262,6 +350,34 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            {/* 1-Tap Admin Lock/Unlock Toggle */}
+            {isAdmin && (
+              <button
+                type="button"
+                disabled={togglingLock}
+                onClick={() => void handleAdminToggleLock()}
+                title={
+                  isUnlockedForUsers
+                    ? 'កំពុងបើកឱ្យ User ប្រើ — ចុចដើម្បីចាក់សោរ'
+                    : 'កំពុងចាក់សោរ — ចុចដើម្បីដោះសោរឱ្យ User ប្រើ'
+                }
+                className={`min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-colors shrink-0 disabled:opacity-50 ${
+                  isUnlockedForUsers
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25'
+                    : 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
+                }`}
+              >
+                {isUnlockedForUsers ? (
+                  <Unlock className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {isUnlockedForUsers ? 'បើកឱ្យ User' : 'ចាក់សោរ'}
+                </span>
+              </button>
+            )}
+
             {/* Switch between Built-in Live and Custom Published Embed if configured */}
             {canAccess && embedUrl && (
               <div className="hidden md:inline-flex items-center rounded-lg bg-slate-200/70 dark:bg-white/5 p-0.5 mr-1">
@@ -443,6 +559,44 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
                 {verifyingPin ? 'កំពុងផ្ទៀងផ្ទាត់...' : 'ដោះសោបើកប្រើ (Unlock)'}
               </button>
             </form>
+          ) : dailyStatus.checking ? (
+            <div className="text-center space-y-2 p-6">
+              <RefreshCw className="w-6 h-6 text-emerald-500 animate-spin mx-auto" />
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                កំពុងពិនិត្យចំនួនអ្នកប្រើប្រាស់ប្រចាំថ្ងៃ...
+              </p>
+            </div>
+          ) : isDailyLimitBlocked ? (
+            <div className="max-w-sm w-full p-6 text-center space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-500 flex items-center justify-center mx-auto">
+                <Users className="w-7 h-7" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  ពេញកំណត់អ្នកប្រើប្រចាំថ្ងៃហើយ
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  ថ្ងៃនេះមានអ្នកចូលប្រើពេញចំនួន{' '}
+                  <strong className="font-mono text-amber-600 dark:text-amber-300">
+                    {dailyStatus.usedCount}/{dailyStatus.limit}
+                  </strong>{' '}
+                  នាក់ហើយ។ ប្រព័ន្ធនឹងបើក និង Reset ដោយស្វ័យប្រវត្តិនៅម៉ោង <strong>00:00</strong> ថ្ងៃស្អែក។
+                </p>
+              </div>
+              {cfg.vipBypassDailyLimit !== false && onOpenVip && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenVip();
+                  }}
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-sm font-bold shadow-sm transition-colors"
+                >
+                  <Crown className="w-4 h-4" />
+                  <span>បើក VIP ដើម្បីប្រើគ្មានដែនកំណត់</span>
+                </button>
+              )}
+            </div>
           ) : showEmbedIframe ? (
             <div
               className={`relative w-full h-full flex items-center justify-center transition-all ${
@@ -512,10 +666,18 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
             <span className="truncate">{cfg.privacyNotice}</span>
           </span>
-          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
-            <Lock className="w-3 h-3" />
-            {showEmbedIframe ? 'Protected Live Embed' : '100% Native In-Site'}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {cfg.dailyUserLimitEnabled && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0088CC]/10 text-[#0077B3] dark:text-[#2AABEE] text-[10px] font-mono font-bold">
+                <Users className="w-3 h-3" />
+                {dailyStatus.usedCount}/{cfg.dailyMaxUsers || 100}
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+              <Lock className="w-3 h-3" />
+              {showEmbedIframe ? 'Protected Live Embed' : '100% Native In-Site'}
+            </span>
+          </div>
         </div>
       </div>
     </div>

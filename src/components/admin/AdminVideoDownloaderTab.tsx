@@ -12,12 +12,18 @@ import {
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  Unlock,
+  Users,
 } from 'lucide-react';
 import {
   fetchVideoDownloaderTarget,
+  quickToggleVideoDownloaderLock,
+  resetDownloaderDailyUsageAdmin,
   saveChannelSettings,
   saveVideoDownloaderTargetAdmin,
+  subscribeDownloaderDailyUsage,
 } from '../../lib/firestoreService';
+import { getTodayDateKey } from '../../lib/quotaGuard';
 import {
   DEFAULT_VIDEO_DOWNLOADER_URL,
   hashDownloaderPin,
@@ -87,6 +93,10 @@ export const AdminVideoDownloaderTab: React.FC<AdminVideoDownloaderTabProps> = (
 
   const [loadingTarget, setLoadingTarget] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [togglingLock, setTogglingLock] = useState(false);
+  const [resettingDaily, setResettingDaily] = useState(false);
+  const [todayKey] = useState(() => getTodayDateKey());
+  const [todayUsedCount, setTodayUsedCount] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [localSuccess, setLocalSuccess] = useState<string | null>(null);
@@ -94,6 +104,12 @@ export const AdminVideoDownloaderTab: React.FC<AdminVideoDownloaderTabProps> = (
   useEffect(() => {
     setConfig(normalizeVideoDownloaderConfig(settings.videoDownloaderConfig));
   }, [settings.videoDownloaderConfig]);
+
+  useEffect(() => {
+    return subscribeDownloaderDailyUsage(todayKey, (usage) => {
+      setTodayUsedCount(usage.usedCount);
+    });
+  }, [todayKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -196,6 +212,58 @@ export const AdminVideoDownloaderTab: React.FC<AdminVideoDownloaderTabProps> = (
     }
   };
 
+  const isUnlockedForUsers =
+    config.enabled && !config.isHidden && config.accessMode !== 'admin_only';
+  const dailyLimitVal = Math.max(1, config.dailyMaxUsers || 100);
+  const dailyPct = Math.min(100, Math.round((todayUsedCount / dailyLimitVal) * 100));
+
+  const handleInstantToggleLock = async () => {
+    setTogglingLock(true);
+    setLocalError(null);
+    setLocalSuccess(null);
+    try {
+      const nextUnlock = !isUnlockedForUsers;
+      await quickToggleVideoDownloaderLock(settings, nextUnlock);
+      setConfig((prev) => ({
+        ...prev,
+        enabled: nextUnlock ? true : prev.enabled,
+        isHidden: !nextUnlock,
+        accessMode: nextUnlock
+          ? prev.accessMode === 'admin_only'
+            ? 'public'
+            : prev.accessMode
+          : 'admin_only',
+      }));
+      const msg = nextUnlock
+        ? 'បានដោះសោរ! ឥឡូវអ្នកទស្សនាទូទៅអាចឃើញ និងប្រើ Video Downloader លើវេបសាយបានហើយ។'
+        : 'បានចាក់សោរ! Video Downloader ត្រូវបានលាក់ពីអ្នកទស្សនាទូទៅ (Admin នៅតែប្រើបាន)។';
+      setLocalSuccess(msg);
+      onNotify?.(msg, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'មិនអាចប្តូរស្ថានភាពសោរបានទេ។';
+      setLocalError(msg);
+      onNotify?.(msg, 'error');
+    } finally {
+      setTogglingLock(false);
+    }
+  };
+
+  const handleResetTodayUsage = async () => {
+    setResettingDaily(true);
+    try {
+      await resetDownloaderDailyUsageAdmin(todayKey);
+      setTodayUsedCount(0);
+      const msg = `បាន Reset ចំនួនអ្នកប្រើថ្ងៃនេះ (${todayKey}) ទៅ 0 វិញរួចរាល់!`;
+      setLocalSuccess(msg);
+      onNotify?.(msg, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'មិនអាច Reset ចំនួនថ្ងៃនេះបានទេ។';
+      setLocalError(msg);
+    } finally {
+      setResettingDaily(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Header Banner */}
@@ -209,7 +277,7 @@ export const AdminVideoDownloaderTab: React.FC<AdminVideoDownloaderTabProps> = (
               Video Downloader Manager (NTB Downloader)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-              គ្រប់គ្រងតំណ Video Downloader, បើក/បិទ/លាក់ពីមុខវេបសាយ និងកំណត់ប្រព័ន្ធការពារឯកជនភាព។
+              គ្រប់គ្រងសោរបើក/បិទឱ្យ User ប្រើ, កំណត់ចំនួនអ្នកប្រើប្រចាំថ្ងៃស្វ័យប្រវត្តិ និងប្រព័ន្ធការពារឯកជនភាព។
             </p>
           </div>
         </div>
@@ -224,6 +292,63 @@ export const AdminVideoDownloaderTab: React.FC<AdminVideoDownloaderTabProps> = (
         </button>
       </div>
 
+      {/* Prominent 1-Tap Lock / Unlock Master Control */}
+      <div
+        className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+          isUnlockedForUsers
+            ? 'border-emerald-500/40 bg-emerald-500/10'
+            : 'border-amber-500/40 bg-amber-500/10'
+        }`}
+      >
+        <div className="flex items-start gap-3">
+          <div
+            className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+              isUnlockedForUsers
+                ? 'bg-emerald-500 text-white'
+                : 'bg-amber-500 text-slate-950'
+            }`}
+          >
+            {isUnlockedForUsers ? (
+              <Unlock className="w-5 h-5" />
+            ) : (
+              <Lock className="w-5 h-5" />
+            )}
+          </div>
+          <div>
+            <div className="text-sm font-bold text-slate-900 dark:text-white">
+              {isUnlockedForUsers
+                ? '🔓 កំពុងបើកឱ្យ User ប្រើប្រាស់ (Unlocked — Public Visible)'
+                : '🔒 កំពុងចាក់សោរ / លាក់ពី User (Locked — Admin Only)'}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+              {isUnlockedForUsers
+                ? 'អ្នកទស្សនាទាំងអស់ឃើញប៊ូតុង Downloader នៅលើ Header, Sidebar និង Feed Tabs ហើយ។'
+                : 'បច្ចុប្បន្ន User ទូទៅមើលមិនឃើញកន្លែង Download ទេ។ ចុចប៊ូតុងខាងស្តាំដើម្បីដោះសោរភ្លាមៗ!'}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={togglingLock}
+          onClick={() => void handleInstantToggleLock()}
+          className={`min-h-[44px] px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-2 shadow-sm transition-colors disabled:opacity-50 ${
+            isUnlockedForUsers
+              ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+              : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+          }`}
+        >
+          {togglingLock ? (
+            <RefreshCw className="w-4 h-4 animate-spin" />
+          ) : isUnlockedForUsers ? (
+            <Lock className="w-4 h-4" />
+          ) : (
+            <Unlock className="w-4 h-4" />
+          )}
+          <span>{isUnlockedForUsers ? 'ចាក់សោរពី User' : 'ដោះសោរឱ្យ User ប្រើ'}</span>
+        </button>
+      </div>
+
       <form onSubmit={(e) => void handleSave(e)} className="space-y-5">
         {localError && (
           <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs font-medium text-rose-700 dark:text-rose-200">
@@ -235,6 +360,143 @@ export const AdminVideoDownloaderTab: React.FC<AdminVideoDownloaderTabProps> = (
             {localSuccess}
           </div>
         )}
+
+        {/* Live Daily User Limit & Auto-Reset Section */}
+        <section className="rounded-2xl border border-[#0088CC]/35 bg-white dark:bg-[#17212B] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE]" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                កំណត់ចំនួនអ្នកប្រើប្រាស់ប្រចាំថ្ងៃ (Auto Daily Limit &amp; Reset)
+              </h3>
+            </div>
+            <button
+              type="button"
+              disabled={resettingDaily}
+              onClick={() => void handleResetTodayUsage()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] hover:bg-slate-100 dark:hover:bg-white/10 text-[11px] font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${resettingDaily ? 'animate-spin' : ''}`} />
+              <span>Reset ថ្ងៃនេះ</span>
+            </button>
+          </div>
+
+          {/* Live Today Progress Bar */}
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                អ្នកចូលប្រើថ្ងៃនេះ ({todayKey})
+              </span>
+              <span className="font-mono font-bold text-slate-900 dark:text-white">
+                {todayUsedCount} / {config.dailyUserLimitEnabled ? dailyLimitVal : '∞'} នាក់
+              </span>
+            </div>
+            <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  !config.dailyUserLimitEnabled
+                    ? 'bg-emerald-500 w-1/5'
+                    : dailyPct >= 100
+                    ? 'bg-rose-500'
+                    : dailyPct >= 80
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500'
+                }`}
+                style={
+                  config.dailyUserLimitEnabled ? { width: `${Math.max(4, dailyPct)}%` } : undefined
+                }
+              />
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {config.dailyUserLimitEnabled
+                ? dailyPct >= 100
+                  ? '⚠ ពេញកំណត់ថ្ងៃនេះហើយ — ប្រព័ន្ធនឹង Reset ទៅ 0 ដោយស្វ័យប្រវត្តិនៅម៉ោង 00:00 ថ្ងៃស្អែក។'
+                  : 'រាប់ 1 ឧបករណ៍ = 1 នាក់/ថ្ងៃ (Reset ស្វ័យប្រវត្តិរៀងរាល់ម៉ោង 00:00)។'
+                : 'បច្ចុប្បន្នកំពុងបើកឱ្យចូលប្រើគ្មានដែនកំណត់ (Unlimited)។'}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(config.dailyUserLimitEnabled)}
+                onChange={(e) =>
+                  setConfig((prev) => ({ ...prev, dailyUserLimitEnabled: e.target.checked }))
+                }
+                className="mt-0.5 w-4 h-4 accent-[#0088CC]"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  បើកកំណត់ចំនួនមនុស្សប្រចាំថ្ងៃ
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  បិទទ្វារស្វ័យប្រវត្តិពេលគ្រប់ចំនួន ហើយបើកវិញម៉ោង 00:00។
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.vipBypassDailyLimit !== false}
+                onChange={(e) =>
+                  setConfig((prev) => ({ ...prev, vipBypassDailyLimit: e.target.checked }))
+                }
+                className="mt-0.5 w-4 h-4 accent-amber-500"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  សមាជិក VIP ចូលបានជានិច្ច
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  VIP Pass នៅតែប្រើបានទោះចំនួន Free ពេញកំណត់ថ្ងៃនេះ។
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              ចំនួនមនុស្សអតិបរមាក្នុង ១ ថ្ងៃ (Unique Users / Day)
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {[20, 50, 100, 300, 500, 1000].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      dailyUserLimitEnabled: true,
+                      dailyMaxUsers: preset,
+                    }))
+                  }
+                  className={`px-3 py-1.5 rounded-xl text-xs font-mono font-bold border transition-colors ${
+                    config.dailyMaxUsers === preset && config.dailyUserLimitEnabled
+                      ? 'bg-[#0088CC] border-[#0088CC] text-white'
+                      : 'bg-slate-50 dark:bg-[#0E1621] border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+              <input
+                type="number"
+                min={1}
+                max={100000}
+                value={config.dailyMaxUsers || 100}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    dailyMaxUsers: Math.max(1, Math.min(100000, Math.round(Number(e.target.value) || 1))),
+                  }))
+                }
+                className="w-28 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0E1621] font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0088CC]"
+              />
+            </div>
+          </div>
+        </section>
 
         {/* 1. Master Visibility Toggles */}
         <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-5 space-y-4">
