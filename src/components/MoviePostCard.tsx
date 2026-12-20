@@ -5,7 +5,6 @@ import {
   ChevronUp,
   Coins,
   Crown,
-  Eye,
   Flame,
   HardDrive,
   Lock,
@@ -295,11 +294,6 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
           </div>
 
           <div className="flex items-center gap-2 font-mono tabular-nums">
-            <span className="inline-flex items-center gap-1">
-              <Eye className="w-3.5 h-3.5" />
-              {movie.views.toLocaleString()}
-            </span>
-            <span aria-hidden="true">·</span>
             <span>{formatRelativeDate(movie.createdAt)}</span>
           </div>
         </div>

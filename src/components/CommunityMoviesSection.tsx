@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
-  Eye,
   Film,
   Hash,
   Link2,
@@ -382,11 +381,7 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                   )}
 
                   <div className="mt-auto pt-3">
-                    <div className="mb-2.5 flex items-center justify-between text-[11px] text-[#64748B]">
-                      <span className="inline-flex items-center gap-1">
-                        <Eye className="h-3.5 w-3.5" />
-                        {(post.views || 0).toLocaleString()} views
-                      </span>
+                    <div className="mb-2.5 flex items-center justify-end text-[11px] text-[#64748B]">
                       <span>{formatRelativeDate(post.createdAt)}</span>
                     </div>
 
