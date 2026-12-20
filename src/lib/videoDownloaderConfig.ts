@@ -4,7 +4,7 @@ import type {
 } from '../types/models';
 
 export const DEFAULT_VIDEO_DOWNLOADER_URL =
-  'https://aistudio.google.com/apps/305cd7fa-1456-44b6-a798-536be44d8c7e?fullscreenApplet=true&showAssistant=true&showPreview=true';
+  'https://ai.studio/apps/305cd7fa-1456-44b6-a798-536be44d8c7e?fullscreenApplet=true';
 
 export const DEFAULT_VIDEO_DOWNLOADER_CONFIG: VideoDownloaderConfig = {
   enabled: true,
@@ -114,7 +114,12 @@ export function buildProtectedLaunchUrl(
   try {
     const parsed = new URL(safe);
     const host = parsed.hostname.toLowerCase();
-    if (host === 'aistudio.google.com' || host.endsWith('.aistudio.google.com')) {
+    if (
+      host === 'aistudio.google.com' ||
+      host.endsWith('.aistudio.google.com') ||
+      host === 'ai.studio' ||
+      host.endsWith('.ai.studio')
+    ) {
       parsed.searchParams.delete('showAssistant');
       parsed.searchParams.delete('showPreview');
       parsed.searchParams.set('fullscreenApplet', 'true');
@@ -126,15 +131,21 @@ export function buildProtectedLaunchUrl(
 }
 
 /**
- * Detects AI Studio editor/applet URLs whose response headers normally block
- * cross-origin iframe embedding in desktop and mobile browsers.
+ * Detects AI Studio editor/applet URLs (including ai.studio short links, which
+ * 301-redirect to aistudio.google.com) whose response headers block cross-origin
+ * iframe embedding with X-Frame-Options: DENY.
  */
 export function isAiStudioEditorUrl(rawUrl: string): boolean {
   const safe = sanitizeDownloaderTargetUrl(rawUrl);
   if (!safe) return false;
   try {
     const host = new URL(safe).hostname.toLowerCase();
-    return host === 'aistudio.google.com' || host.endsWith('.aistudio.google.com');
+    return (
+      host === 'aistudio.google.com' ||
+      host.endsWith('.aistudio.google.com') ||
+      host === 'ai.studio' ||
+      host.endsWith('.ai.studio')
+    );
   } catch {
     return false;
   }

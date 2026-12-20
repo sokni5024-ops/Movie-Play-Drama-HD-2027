@@ -668,7 +668,7 @@ export const AdminVideoDownloaderTab: React.FC<AdminVideoDownloaderTabProps> = (
                   <strong>✓ កំពុងដំណើរការ Built-in Live Mode (ការពារការលួច Clone / Remix 100%)!</strong>
                 </div>
                 <p>
-                  ដោយសារតំណ <code className="font-mono">aistudio.google.com/apps/...</code> បង្ហាញប៊ូតុង <strong>Remix</strong> ប្រព័ន្ធនឹង<strong>មិន</strong>បញ្ជូនអ្នកទស្សនាចេញក្រៅទៅតំណនោះឡើយ — ផ្ទុយទៅវិញ វានឹងបើកផ្ទាំង <strong>NTB Downloader (Live Douyin/TikTok Batch HD)</strong> ផ្ទាល់នៅលើវេបសាយយើងតែម្តង។ បើអ្នកចង់ប្រើ App ខាងក្រៅផ្សេង សូមដាក់តំណ Published (<code className="font-mono">*.run.app</code> ឬ <code className="font-mono">*.vercel.app</code>)។
+                  ដោយសារតំណ <code className="font-mono">ai.studio/apps/...</code> និង <code className="font-mono">aistudio.google.com/apps/...</code> ត្រូវបាន Google បិទមិនឱ្យបង្ហាញក្នុង iframe (ចេញរូបអេក្រង់ពណ៌ប្រផេះមុខក្រៀម) និងបង្ហាញប៊ូតុង <strong>Remix</strong> ប្រព័ន្ធនឹងបើកផ្ទាំង <strong>NTB Downloader (Built-in Live)</strong> ផ្ទាល់នៅលើវេបសាយយើងជំនួសវិញដោយស្វ័យប្រវត្តិ។ បើចង់ Embed កំណែថ្មីផ្ទាល់ 100% សូម Publish/Deploy ហើយដាក់តំណ <code className="font-mono">*.run.app</code> ឬ <code className="font-mono">*.vercel.app</code> ខាងលើ។
                 </p>
               </div>
             )}

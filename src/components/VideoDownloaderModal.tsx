@@ -380,11 +380,11 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
 
             {/* Switch between Built-in Live and Custom Published Embed if configured */}
             {canAccess && embedUrl && (
-              <div className="hidden md:inline-flex items-center rounded-lg bg-slate-200/70 dark:bg-white/5 p-0.5 mr-1">
+              <div className="inline-flex items-center rounded-lg bg-slate-200/70 dark:bg-white/5 p-0.5 mr-0.5">
                 <button
                   type="button"
                   onClick={() => setViewMode('builtin')}
-                  className={`px-2 py-1 rounded-md text-[10px] font-bold transition-colors ${
+                  className={`px-2 py-1 rounded-md text-[10px] font-bold transition-colors whitespace-nowrap ${
                     viewMode === 'builtin'
                       ? 'bg-white dark:bg-[#17212B] text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-500'
@@ -398,13 +398,13 @@ export const VideoDownloaderModal: React.FC<VideoDownloaderModalProps> = ({
                     setFrameLoaded(false);
                     setViewMode('embed');
                   }}
-                  className={`px-2 py-1 rounded-md text-[10px] font-bold transition-colors ${
+                  className={`px-2 py-1 rounded-md text-[10px] font-bold transition-colors whitespace-nowrap ${
                     viewMode === 'embed'
                       ? 'bg-white dark:bg-[#17212B] text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-500'
                   }`}
                 >
-                  App Embed
+                  Embed
                 </button>
               </div>
             )}
