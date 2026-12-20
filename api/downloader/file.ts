@@ -10,11 +10,13 @@ interface VercelReq {
 
 interface VercelRes {
   headersSent?: boolean;
+  writableEnded?: boolean;
   status: (code: number) => VercelRes;
   setHeader: (name: string, value: string) => void;
   json: (data: unknown) => void;
   send: (body: string) => void;
   end: () => void;
+  on?: (event: string, cb: () => void) => void;
 }
 
 const SAFE_RANGE_REGEX = /^bytes=\d+-\d*$/;
@@ -60,14 +62,15 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     rawName
       .replace(/[^a-zA-Z0-9_-]+/g, '_')
       .replace(/^_+|_+$/g, '')
-      .slice(0, 64) || 'ntb-media';
+      .slice(0, 80) || 'ntb-media';
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
+  const timer = setTimeout(() => controller.abort(), 60000);
   try {
     const upstreamHeaders: Record<string, string> = {
       'User-Agent':
         'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      Accept: '*/*',
     };
     const rangeVal = req.headers?.range;
     if (typeof rangeVal === 'string' && SAFE_RANGE_REGEX.test(rangeVal)) {
@@ -81,7 +84,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     });
 
     if (!upstream.ok && upstream.status !== 206) {
-      res.status(502).send('Failed to fetch media stream.');
+      res.status(502).send(`Failed to fetch media stream (HTTP ${upstream.status}).`);
       return;
     }
 
@@ -115,6 +118,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         ? upstreamType
         : 'video/mp4'
     );
+    res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Accept-Ranges', 'bytes');
     if (cl) res.setHeader('Content-Length', cl);
     if (cr) res.setHeader('Content-Range', cr);
@@ -133,10 +137,18 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       if (!res.headersSent) res.status(502).end();
       else res.end();
     });
-    req.on?.('close', () => {
-      nodeStream.destroy();
+    res.on?.('close', () => {
+      if (!res.writableEnded) {
+        controller.abort();
+        nodeStream.destroy();
+      }
     });
-    (nodeStream as unknown as { pipe: (dest: unknown) => void }).pipe(res);
+    await new Promise<void>((resolve) => {
+      nodeStream.on('end', resolve);
+      nodeStream.on('error', resolve);
+      res.on?.('close', resolve);
+      (nodeStream as unknown as { pipe: (dest: unknown) => void }).pipe(res);
+    });
   } catch {
     if (!res.headersSent) res.status(502).send('Download stream failed.');
   } finally {

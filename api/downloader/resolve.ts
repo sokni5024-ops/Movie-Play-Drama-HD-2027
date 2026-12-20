@@ -2,7 +2,7 @@ import { resolveDouyinOrTikTokUrl } from '../../src/server/downloaderCore.ts';
 
 interface VercelReq {
   method?: string;
-  body?: { url?: unknown } | string;
+  body?: { url?: unknown; cookies?: unknown } | string;
 }
 
 interface VercelRes {
@@ -16,10 +16,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     return;
   }
 
-  let body: { url?: unknown } = {};
+  let body: { url?: unknown; cookies?: unknown } = {};
   if (typeof req.body === 'string') {
     try {
-      body = JSON.parse(req.body) as { url?: unknown };
+      body = JSON.parse(req.body) as { url?: unknown; cookies?: unknown };
     } catch {
       res.status(400).json({ ok: false, error: 'Invalid JSON body.' });
       return;
@@ -29,13 +29,14 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+  const rawCookies = typeof body.cookies === 'string' ? body.cookies.slice(0, 64000) : '';
   if (!rawUrl || rawUrl.length > 1000) {
     res.status(400).json({ ok: false, error: 'តំណវីដេអូមិនត្រឹមត្រូវទេ។' });
     return;
   }
 
   try {
-    const item = await resolveDouyinOrTikTokUrl(rawUrl);
+    const item = await resolveDouyinOrTikTokUrl(rawUrl, rawCookies);
     res.status(200).json({ ok: true, item });
   } catch (err) {
     const msg =

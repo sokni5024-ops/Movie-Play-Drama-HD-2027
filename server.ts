@@ -1206,15 +1206,16 @@ async function startServer() {
   );
 
   // ==================== BUILT-IN LIVE VIDEO DOWNLOADER API (DOUYIN DIRECT + TIKTOK) ====================
-  app.post('/api/downloader/resolve', express.json({ limit: '16kb' }), async (req, res) => {
+  app.post('/api/downloader/resolve', express.json({ limit: '128kb' }), async (req, res) => {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const rawCookie = typeof req.body?.cookies === 'string' ? req.body.cookies : '';
     if (!rawUrl || rawUrl.length > 1000) {
       res.status(400).json({ ok: false, error: 'តំណវីដេអូមិនត្រឹមត្រូវទេ។' });
       return;
     }
 
     try {
-      const item = await resolveDouyinOrTikTokUrl(rawUrl);
+      const item = await resolveDouyinOrTikTokUrl(rawUrl, rawCookie);
       res.json({ ok: true, item });
     } catch (err) {
       const msg =
@@ -1250,15 +1251,16 @@ async function startServer() {
       rawName
         .replace(/[^a-zA-Z0-9_-]+/g, '_')
         .replace(/^_+|_+$/g, '')
-        .slice(0, 64) || 'ntb-media';
+        .slice(0, 80) || 'ntb-media';
     const isDownload = req.query.inline !== '1';
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30000);
+    const timer = setTimeout(() => controller.abort(), 90000);
     try {
       const upstreamHeaders: Record<string, string> = {
         'User-Agent':
           'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+        Accept: '*/*',
       };
       const reqRange = req.headers.range;
       if (typeof reqRange === 'string' && SAFE_RANGE_REGEX.test(reqRange)) {
@@ -1272,7 +1274,7 @@ async function startServer() {
       });
 
       if (!upstream.ok && upstream.status !== 206) {
-        res.status(502).send('Failed to fetch media stream.');
+        res.status(502).send(`Failed to fetch media stream (HTTP ${upstream.status}).`);
         return;
       }
 
@@ -1307,6 +1309,7 @@ async function startServer() {
           upstreamType.startsWith('video/') ? upstreamType : 'video/mp4'
         );
       }
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Accept-Ranges', 'bytes');
       if (cl) res.setHeader('Content-Length', cl);
       if (cr) res.setHeader('Content-Range', cr);
@@ -1326,10 +1329,18 @@ async function startServer() {
         if (!res.headersSent) res.status(502).end();
         else res.end();
       });
-      req.on('close', () => {
-        nodeStream.destroy();
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          controller.abort();
+          nodeStream.destroy();
+        }
       });
-      nodeStream.pipe(res);
+      await new Promise<void>((resolve) => {
+        nodeStream.on('end', resolve);
+        nodeStream.on('error', resolve);
+        res.on('close', resolve);
+        nodeStream.pipe(res);
+      });
     } catch {
       if (!res.headersSent) res.status(502).send('Download stream failed.');
     } finally {
