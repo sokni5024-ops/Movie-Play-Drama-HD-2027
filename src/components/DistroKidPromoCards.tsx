@@ -1,6 +1,7 @@
 import React from 'react';
 import { Disc3, ExternalLink, Headphones, Music2, Play, Sparkles } from 'lucide-react';
 import { sanitizeExternalUrl, sanitizeImageSrc } from '../lib/imageUtils';
+import { SmartImage } from './SmartImage';
 import type { AdCssAnimation, DistroKidCardAspectRatio, DistroKidPromoCard } from '../types/models';
 
 export const DISTROKID_SIZE_INFO: Record<
@@ -60,7 +61,7 @@ function getArtworkStyle(card: DistroKidPromoCard): React.CSSProperties | undefi
 interface DistroKidCardViewProps {
   card: DistroKidPromoCard;
   onClickCard: (card: DistroKidPromoCard) => void;
-  variant?: 'spotlight' | 'carousel' | 'compact' | 'bar';
+  variant?: 'spotlight' | 'carousel' | 'compact' | 'bar' | 'grid_card';
 }
 
 export const DistroKidPromoCardView: React.FC<DistroKidCardViewProps> = ({
@@ -88,6 +89,83 @@ export const DistroKidPromoCardView: React.FC<DistroKidCardViewProps> = ({
   const handleLinkClick = () => {
     onClickCard(card);
   };
+
+  // Uniform drama-grid card matching MoviePostCard exact aspect-[3/4] size & alignment
+  if (variant === 'grid_card') {
+    return (
+      <article
+        className={`group h-full rounded-2xl border border-emerald-500/30 dark:border-emerald-500/25 bg-white dark:bg-[#141821] overflow-hidden shadow-sm hover:shadow-md hover:border-emerald-400/60 transition-all duration-200 flex flex-col ${animClass}`}
+      >
+        <a
+          href={mainHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={handleLinkClick}
+          className="relative block w-full aspect-[3/4] bg-slate-100 dark:bg-[#0B0D12] overflow-hidden shrink-0"
+        >
+          {safeImg ? (
+            <SmartImage
+              src={safeImg}
+              alt={card.title}
+              fallbackLabel={card.title}
+              ambientContain
+              className="group-hover:scale-[1.03] transition-transform duration-300"
+            />
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-emerald-500/20 via-[#141821] to-[#0B0D12] text-emerald-300 p-4 text-center">
+              <Music2 className="w-9 h-9" />
+              <span className="text-xs font-bold line-clamp-3">{card.title}</span>
+            </div>
+          )}
+
+          <span className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500 text-slate-950 text-[10px] font-bold shadow">
+            <Disc3 className="w-3 h-3" />
+            {card.badgeText || 'Music'}
+          </span>
+
+          <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/30 to-transparent pt-8 pb-2.5 px-2.5 sm:px-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0 text-white">
+              <span className="w-7 h-7 rounded-full bg-emerald-500 text-slate-950 flex items-center justify-center shrink-0 shadow">
+                <Headphones className="w-3.5 h-3.5" />
+              </span>
+              <span className="text-[11px] font-semibold truncate drop-shadow-sm">
+                DistroKid Promo
+              </span>
+            </div>
+          </div>
+        </a>
+
+        <div className="p-2.5 sm:p-3 flex-1 flex flex-col gap-1.5">
+          <div className="space-y-0.5">
+            <h3 className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-50 group-hover:text-emerald-400 transition-colors line-clamp-2 leading-snug min-h-[2.4em]">
+              {card.title}
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 min-h-[1rem]">
+              {card.artistName || 'New Release'}
+            </p>
+          </div>
+
+          <div className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 whitespace-nowrap overflow-hidden mt-auto pt-0.5">
+            <span className="truncate">Music · DistroKid</span>
+          </div>
+
+          <div className="pt-1">
+            <a
+              href={mainHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={handleLinkClick}
+              className="w-full min-h-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold whitespace-nowrap transition-colors"
+            >
+              <Headphones className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{card.ctaText?.trim() || 'Listen Now'}</span>
+              <ExternalLink className="w-3 h-3 shrink-0" />
+            </a>
+          </div>
+        </div>
+      </article>
+    );
+  }
 
   // Compact horizontal bar (for Sticky Bottom placement)
   if (variant === 'bar') {
@@ -385,8 +463,8 @@ export const DistroKidPromoShelf: React.FC<DistroKidPromoShelfProps> = ({
 
   if (cards.length === 1) {
     return (
-      <section aria-label="DistroKid Promo Card" className="space-y-2">
-        <DistroKidPromoCardView card={cards[0]} onClickCard={onClickCard} variant="spotlight" />
+      <section aria-label="DistroKid Promo Card" className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4 items-stretch">
+        <DistroKidPromoCardView card={cards[0]} onClickCard={onClickCard} variant="grid_card" />
       </section>
     );
   }
@@ -394,34 +472,29 @@ export const DistroKidPromoShelf: React.FC<DistroKidPromoShelfProps> = ({
   return (
     <section
       aria-label="DistroKid Promo Cards"
-      className="rounded-2xl border border-emerald-500/25 bg-white dark:bg-[#17212B] p-4 space-y-3"
+      className="space-y-2.5"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+          <div className="w-7 h-7 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
             <Disc3 className="w-4 h-4" />
           </div>
-          <div className="min-w-0">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
-              DistroKid Promo Cards · New Releases
-            </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              អូសមើលផ្ទាំងផ្សព្វផ្សាយបទចម្រៀងថ្មី (1080×1920 · 9:16)
-            </p>
-          </div>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+            DistroKid Music Releases
+          </h3>
         </div>
         <span className="text-[11px] font-mono font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
           {cards.length} releases
         </span>
       </div>
 
-      <div className="flex items-stretch gap-3 overflow-x-auto pb-1.5 snap-x snap-mandatory">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4 items-stretch">
         {cards.map((card) => (
           <DistroKidPromoCardView
             key={card.id}
             card={card}
             onClickCard={onClickCard}
-            variant="carousel"
+            variant="grid_card"
           />
         ))}
       </div>

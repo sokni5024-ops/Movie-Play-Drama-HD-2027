@@ -24,6 +24,7 @@ import {
 import { formatRelativeDate, submitCommunityPost } from '../lib/firestoreService';
 import { getTodayDateKey } from '../lib/quotaGuard';
 import { sanitizeImageSrc } from '../lib/imageUtils';
+import { SmartImage } from './SmartImage';
 import type { ClientFraudProfile } from '../lib/antiFraudEngine';
 import type { ChannelSettings, CommunityPost, UserWallet } from '../types/models';
 
@@ -330,43 +331,43 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 items-start">
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4 items-stretch">
           {publicPosts.map((post) => {
             const posterSrc = sanitizeImageSrc(post.thumbnail);
             return (
               <article
                 key={post.id}
-                className="group flex flex-col overflow-hidden rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] shadow-sm transition hover:border-[#FF2E4D]/50"
+                className="group h-full flex flex-col overflow-hidden rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] shadow-sm transition hover:border-[#FF2E4D]/50"
               >
                 <button
                   type="button"
                   onClick={() => onWatchCommunityPost(post)}
-                  className="relative block w-full overflow-hidden bg-slate-100 dark:bg-[#0B0D12] text-left"
+                  className="relative block w-full aspect-[3/4] overflow-hidden bg-slate-100 dark:bg-[#0B0D12] shrink-0 text-left"
                 >
                   {posterSrc ? (
-                    <img
+                    <SmartImage
                       src={posterSrc}
                       alt={post.title}
-                      referrerPolicy="no-referrer"
-                      loading="lazy"
-                      className="w-full h-auto block group-hover:scale-[1.02] transition-transform duration-300"
+                      fallbackLabel={post.khmerTitle || post.title}
+                      ambientContain
+                      className="group-hover:scale-[1.03] transition-transform duration-300"
                     />
                   ) : (
-                    <div className="flex aspect-[3/4] w-full items-center justify-center bg-gradient-to-br from-slate-200 to-slate-300 dark:from-[#1B2230] dark:to-[#11151E]">
+                    <div className="flex w-full h-full items-center justify-center bg-gradient-to-br from-slate-200 to-slate-300 dark:from-[#1B2230] dark:to-[#11151E]">
                       <Film className="h-9 w-9 text-slate-400" />
                     </div>
                   )}
-                  <div className="absolute top-2 left-2 flex items-center gap-1">
+                  <div className="absolute top-2 left-2 z-10 flex items-center gap-1">
                     <span className="rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300 backdrop-blur-sm">
                       #{post.authorShortCode}
                     </span>
                   </div>
                   {post.userAdUrl && (
-                    <span className="absolute right-2 top-2 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                    <span className="absolute right-2 top-2 z-10 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
                       Ad
                     </span>
                   )}
-                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent pt-6 pb-2 px-2.5 flex items-center justify-between">
+                  <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/25 to-transparent pt-6 pb-2 px-2.5 flex items-center justify-between">
                     <span className="w-7 h-7 rounded-full bg-[#FF2E4D] text-white flex items-center justify-center shadow">
                       <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                     </span>
@@ -377,15 +378,13 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                 </button>
 
                 <div className="flex flex-1 flex-col p-2.5 sm:p-3 gap-1.5">
-                  <h3 className="line-clamp-2 text-[13px] sm:text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                  <h3 className="line-clamp-2 text-[13px] sm:text-sm font-bold text-slate-900 dark:text-white leading-snug min-h-[2.4em]">
                     {post.khmerTitle || post.title}
                   </h3>
-                  {post.khmerTitle && post.title !== post.khmerTitle && (
-                    <p className="line-clamp-1 text-[11px] text-slate-500 dark:text-slate-400">
-                      {post.title}
-                    </p>
-                  )}
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <p className="line-clamp-1 text-[11px] text-slate-500 dark:text-slate-400 min-h-[1rem]">
+                    {post.khmerTitle && post.title !== post.khmerTitle ? post.title : '\u00A0'}
+                  </p>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 whitespace-nowrap overflow-hidden mt-auto pt-0.5">
                     <span>{post.provider === 'google_drive' ? 'Drive' : post.provider === 'terabox' ? 'TeraBox' : 'Link'}</span>
                     <span aria-hidden="true">·</span>
                     <span>{formatRelativeDate(post.createdAt)}</span>

@@ -139,35 +139,35 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
   return (
     <article
       id={`post-${movie.id}`}
-      className="group rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] overflow-hidden shadow-sm hover:shadow-md hover:border-[#FF2E4D]/40 transition-all duration-200 flex flex-col"
+      className="group h-full rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] overflow-hidden shadow-sm hover:shadow-md hover:border-[#FF2E4D]/45 transition-all duration-200 flex flex-col"
     >
-      {/* True Natural-Aspect Video Thumbnail Poster */}
+      {/* Uniform Aspect-[3/4] Poster Frame with Uncropped Natural Thumbnail */}
       <button
         type="button"
         onClick={handlePrimaryPosterTap}
-        className="relative block w-full text-left bg-slate-100 dark:bg-[#0B0D12] overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FF2E4D]"
+        className="relative block w-full aspect-[3/4] text-left bg-slate-100 dark:bg-[#0B0D12] overflow-hidden shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FF2E4D]"
       >
         <SmartImage
           src={movie.thumbnail}
           alt={movie.title}
           fallbackLabel={movie.khmerTitle || movie.title}
-          naturalAspect
-          className="group-hover:scale-[1.02] transition-transform duration-300"
+          ambientContain
+          className="group-hover:scale-[1.03] transition-transform duration-300"
         />
 
         {/* Single Clean Top-Left Corner Highlight (Max 1 Indicator) */}
         {isMovieInActiveEvent && !isVip && !movieUnlockedByCoins ? (
-          <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FF2E4D] text-white text-[10px] font-mono font-bold shadow">
+          <span className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FF2E4D] text-white text-[10px] font-mono font-bold shadow">
             <Flame className="w-3 h-3" />
             {coinDiscountEvent?.discountBadgeText}
           </span>
         ) : movie.isPinned ? (
-          <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-white text-[10px] font-semibold">
+          <span className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-white text-[10px] font-semibold">
             <Pin className="w-3 h-3 text-[#FF2E4D]" />
             Pinned
           </span>
         ) : movie.isVipOnly ? (
-          <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-bold shadow">
+          <span className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-bold shadow">
             <Crown className="w-3 h-3" />
             VIP
           </span>
@@ -175,13 +175,13 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
 
         {/* Top-Right Quality Marker */}
         {movie.quality && (
-          <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-black/65 backdrop-blur-sm text-white text-[10px] font-mono font-semibold">
+          <span className="absolute top-2 right-2 z-10 px-1.5 py-0.5 rounded bg-black/65 backdrop-blur-sm text-white text-[10px] font-mono font-semibold">
             {movie.quality}
           </span>
         )}
 
         {/* Measured Bottom Contrast Scrim */}
-        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent pt-8 pb-2.5 px-2.5 sm:px-3 flex items-end justify-between gap-2">
+        <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/35 to-transparent pt-8 pb-2.5 px-2.5 sm:px-3 flex items-end justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0 text-white">
             <span
               className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 shadow transition-transform group-hover:scale-105 ${
@@ -232,38 +232,38 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
         </div>
       </button>
 
-      {/* Clean Drama Card Footer */}
-      <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-2">
+      {/* Uniform Drama Card Footer (All Rows & Buttons Align Horizontally) */}
+      <div className="p-2.5 sm:p-3 flex-1 flex flex-col gap-1.5">
         <button
           type="button"
           onClick={() => onOpenDetail(movie)}
           className="text-left focus:outline-none space-y-0.5"
         >
-          <h3 className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-50 group-hover:text-[#FF2E4D] transition-colors line-clamp-2 leading-snug">
+          <h3 className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-slate-50 group-hover:text-[#FF2E4D] transition-colors line-clamp-2 leading-snug min-h-[2.4em]">
             {movie.khmerTitle || movie.title}
           </h3>
-          {movie.khmerTitle && movie.title !== movie.khmerTitle && (
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
-              {movie.title}
-            </p>
-          )}
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 min-h-[1rem]">
+            {movie.khmerTitle && movie.title !== movie.khmerTitle ? movie.title : '\u00A0'}
+          </p>
         </button>
 
         {/* Quiet Unboxed Metadata (Zero View Counts) */}
-        <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
-          <span className="truncate max-w-[110px]">{movie.category}</span>
+        <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 whitespace-nowrap overflow-hidden mt-auto pt-0.5">
+          <span className="truncate">{movie.category}</span>
           {movie.year && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">{movie.year}</span>
+              <span className="font-mono tabular-nums shrink-0">{movie.year}</span>
             </>
           )}
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">{formatRelativeDate(movie.createdAt)}</span>
+          <span aria-hidden="true" className="hidden sm:inline">·</span>
+          <span className="font-mono tabular-nums shrink-0 hidden sm:inline">
+            {formatRelativeDate(movie.createdAt)}
+          </span>
         </div>
 
         {/* Clean 1-Row Action Controls */}
-        <div className="flex items-center gap-1.5 pt-0.5">
+        <div className="flex items-center gap-1.5 pt-1">
           {isSeries ? (
             <>
               <button

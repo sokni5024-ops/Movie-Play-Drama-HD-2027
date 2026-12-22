@@ -259,12 +259,6 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
   const [vipModalOpen, setVipModalOpen] = useState(false);
   const [detailMovie, setDetailMovie] = useState<Movie | null>(null);
-  const [dramaColCount, setDramaColCount] = useState<number>(() => {
-    if (typeof window === 'undefined') return 3;
-    if (window.innerWidth >= 1280) return 4;
-    if (window.innerWidth >= 640) return 3;
-    return 2;
-  });
   const [notifOpen, setNotifOpen] = useState(false);
   const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [notesQuickOpen, setNotesQuickOpen] = useState(false);
@@ -492,18 +486,6 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     settings.annualSubscriptionDiscount?.enabled,
     settings.annualCoinGiveaway?.enabled,
   ]);
-
-  // Responsive column count for Hongguo balanced masonry poster grid
-  useEffect(() => {
-    const syncCols = () => {
-      const w = window.innerWidth;
-      const next = w >= 1280 ? 4 : w >= 640 ? 3 : 2;
-      setDramaColCount((prev) => (prev === next ? prev : next));
-    };
-    syncCols();
-    window.addEventListener('resize', syncCols);
-    return () => window.removeEventListener('resize', syncCols);
-  }, []);
 
   // Verify stored VIP session once on load against Firestore
   useEffect(() => {
@@ -2653,25 +2635,17 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             )}
           </div>
 
-          {/* Top Banner Ad Slot (Free Users Only) */}
+          {/* Top Banner Ad Slot (Free Users Only, Compact) */}
           {!isVip && activeTopBanners.length > 0 && (
             <AdBannerCard
               ad={activeTopBanners[0]}
+              compact
               onClickAd={(ad) => handleTrackAdClick(ad)}
               onOpenVip={() => setVipModalOpen(true)}
             />
           )}
 
-          {/* Top Banner DistroKid Promo Cards */}
-          {topBannerDistroKidCards.length > 0 && (
-            <DistroKidPromoCardView
-              card={topBannerDistroKidCards[0]}
-              variant="spotlight"
-              onClickCard={(card) => handleTrackDistroKidClick(card)}
-            />
-          )}
-
-          {/* DistroKid Promo Cards Showcase */}
+          {/* DistroKid Promo Cards Showcase (Uniform Poster-Sized Cards) */}
           {shelfDistroKidCards.length > 0 && (
             <DistroKidPromoShelf
               cards={shelfDistroKidCards}
@@ -2679,7 +2653,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             />
           )}
 
-          {/* Separated Community Stories Feed ("រឿងទូទៅ") OR Hongguo Balanced Natural-Aspect Poster Masonry */}
+          {/* Separated Community Stories Feed ("រឿងទូទៅ") OR Uniform Equal-Height Hongguo Drama Grid */}
           {typeFilter === 'community' ? (
             <CommunityMoviesSection
               posts={communityPosts}
@@ -2694,8 +2668,8 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               }}
             />
           ) : loading ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
-              {[1, 2, 3, 4, 5, 6].map((n) => (
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4 items-stretch">
+              {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
                 <div
                   key={n}
                   className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] overflow-hidden animate-pulse"
@@ -2704,7 +2678,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   <div className="p-3 space-y-2">
                     <div className="h-3.5 w-3/4 rounded bg-slate-200 dark:bg-white/10" />
                     <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-white/5" />
-                    <div className="h-8 w-full rounded-xl bg-slate-200 dark:bg-white/10" />
+                    <div className="h-9 w-full rounded-xl bg-slate-200 dark:bg-white/10" />
                   </div>
                 </div>
               ))}
@@ -2735,102 +2709,139 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               )}
             </div>
           ) : (
-            <div className="space-y-5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4 items-stretch">
               {(() => {
-                const chunkSize = Math.max(6, dramaColCount * 2);
-                const chunks: Array<{ startIdx: number; items: Movie[] }> = [];
-                for (let start = 0; start < filteredMovies.length; start += chunkSize) {
-                  chunks.push({
-                    startIdx: start,
-                    items: filteredMovies.slice(start, start + chunkSize),
-                  });
+                // Build a uniform list of equal-sized grid cells (Movies + same-size Promos, Ads, Sponsors, DistroKid)
+                const feedNodes: React.ReactNode[] = [];
+                const dkPool = [...topBannerDistroKidCards, ...inFeedDistroKidCards];
+                let dkIdx = 0;
+                let adIdx = 0;
+                let spIdx = 0;
+                let prIdx = 0;
+
+                // Show at most one featured top DistroKid card inline in slot 1 if available (keeps top neat & uniform)
+                const topInlineDk = dkPool.length > 0 ? dkPool[dkIdx++] : null;
+                let insertedTopDk = false;
+
+                filteredMovies.forEach((movie, idx) => {
+                  feedNodes.push(
+                    <MoviePostCard
+                      key={movie.id}
+                      movie={movie}
+                      isVip={isVip}
+                      unlockedKeys={unlockedKeys}
+                      coinLabel={coinLabel}
+                      coinDiscountEvent={resolvedCoinEvent}
+                      onTriggerWatch={handleTriggerWatch}
+                      onRequestVip={() => setVipModalOpen(true)}
+                      onRequestCoinUnlock={(t) => setCoinUnlockTarget(t)}
+                      onOpenDetail={(m) => setDetailMovie(m)}
+                    />
+                  );
+
+                  const position = idx + 1;
+
+                  // Place one neat equal-sized DistroKid card inside row 1/2 instead of a giant banner above the grid
+                  if (topInlineDk && !insertedTopDk && (position === 3 || position === filteredMovies.length)) {
+                    insertedTopDk = true;
+                    feedNodes.push(
+                      <DistroKidPromoCardView
+                        key={`dk-top-${topInlineDk.id}`}
+                        card={topInlineDk}
+                        variant="grid_card"
+                        onClickCard={(card) => handleTrackDistroKidClick(card)}
+                      />
+                    );
+                  }
+
+                  // Interleave Promotion Video / Ad / Sponsor / DistroKid at exact drama card size every 6 movies
+                  if (position % 6 === 0 && position < filteredMovies.length) {
+                    const cycle = Math.floor(position / 6) - 1;
+                    const slotType = cycle % 4;
+                    if (slotType === 0 && !isVip && activeInFeedPromos.length > 0) {
+                      const promo = activeInFeedPromos[prIdx++ % activeInFeedPromos.length];
+                      feedNodes.push(
+                        <PromoVideoCard
+                          key={`promo-card-${promo.id}-${position}`}
+                          promo={promo}
+                          variant="card"
+                          onClickPromo={(pr) => handleTrackPromoClick(pr)}
+                        />
+                      );
+                    } else if (slotType === 1 && !isVip && activeInFeedAds.length > 0) {
+                      const ad = activeInFeedAds[adIdx++ % activeInFeedAds.length];
+                      feedNodes.push(
+                        <AdBannerCard
+                          key={`ad-card-${ad.id}-${position}`}
+                          ad={ad}
+                          variant="card"
+                          onClickAd={(a) => handleTrackAdClick(a)}
+                          onOpenVip={() => setVipModalOpen(true)}
+                        />
+                      );
+                    } else if (slotType === 2 && !isVip && activeInFeedSponsors.length > 0) {
+                      const sp = activeInFeedSponsors[spIdx++ % activeInFeedSponsors.length];
+                      feedNodes.push(
+                        <SponsorBannerCard
+                          key={`sponsor-card-${sp.id}-${position}`}
+                          sponsor={sp}
+                          variant="card"
+                          onClickSponsor={(s) => handleTrackSponsorClick(s)}
+                        />
+                      );
+                    } else if (dkPool.length > 0) {
+                      const dkCard = dkPool[dkIdx++ % dkPool.length];
+                      feedNodes.push(
+                        <DistroKidPromoCardView
+                          key={`dk-card-${dkCard.id}-${position}`}
+                          card={dkCard}
+                          variant="grid_card"
+                          onClickCard={(card) => handleTrackDistroKidClick(card)}
+                        />
+                      );
+                    } else if (!isVip && activeInFeedPromos.length > 0) {
+                      const promo = activeInFeedPromos[prIdx++ % activeInFeedPromos.length];
+                      feedNodes.push(
+                        <PromoVideoCard
+                          key={`promo-fallback-${promo.id}-${position}`}
+                          promo={promo}
+                          variant="card"
+                          onClickPromo={(pr) => handleTrackPromoClick(pr)}
+                        />
+                      );
+                    } else if (!isVip && activeInFeedAds.length > 0) {
+                      const ad = activeInFeedAds[adIdx++ % activeInFeedAds.length];
+                      feedNodes.push(
+                        <AdBannerCard
+                          key={`ad-fallback-${ad.id}-${position}`}
+                          ad={ad}
+                          variant="card"
+                          onClickAd={(a) => handleTrackAdClick(a)}
+                          onOpenVip={() => setVipModalOpen(true)}
+                        />
+                      );
+                    }
+                  }
+                });
+
+                // Always guarantee at least 1 active Promo Video appears neatly at the end if catalog is short
+                if (
+                  prIdx === 0 &&
+                  !isVip &&
+                  activeInFeedPromos.length > 0
+                ) {
+                  const promo = activeInFeedPromos[0];
+                  feedNodes.push(
+                    <PromoVideoCard
+                      key={`promo-tail-${promo.id}`}
+                      promo={promo}
+                      variant="card"
+                      onClickPromo={(pr) => handleTrackPromoClick(pr)}
+                    />
+                  );
                 }
 
-                return chunks.map((chunk, chunkIdx) => {
-                  const columns: Movie[][] = Array.from({ length: dramaColCount }, () => []);
-                  chunk.items.forEach((m, i) => {
-                    columns[i % dramaColCount].push(m);
-                  });
-
-                  const postNum = chunk.startIdx + chunk.items.length;
-                  const matchingInFeedAd =
-                    !isVip && activeInFeedAds.length > 0
-                      ? activeInFeedAds[chunkIdx % activeInFeedAds.length]
-                      : null;
-                  const matchingSponsor =
-                    !isVip && activeInFeedSponsors.length > 0 && chunkIdx % 2 === 1
-                      ? activeInFeedSponsors[Math.floor(chunkIdx / 2) % activeInFeedSponsors.length]
-                      : null;
-                  const matchingPromo =
-                    !isVip && activeInFeedPromos.length > 0 && postNum % 2 === 0
-                      ? activeInFeedPromos[chunkIdx % activeInFeedPromos.length]
-                      : null;
-                  const matchingDk =
-                    inFeedDistroKidCards.length > 0
-                      ? inFeedDistroKidCards[chunkIdx % inFeedDistroKidCards.length]
-                      : null;
-
-                  return (
-                    <React.Fragment key={`chunk-${chunk.startIdx}`}>
-                      <div
-                        className="grid gap-3 sm:gap-4 items-start"
-                        style={{
-                          gridTemplateColumns: `repeat(${dramaColCount}, minmax(0, 1fr))`,
-                        }}
-                      >
-                        {columns.map((colMovies, colIdx) => (
-                          <div key={`col-${chunk.startIdx}-${colIdx}`} className="flex flex-col gap-3 sm:gap-4 min-w-0">
-                            {colMovies.map((movie) => (
-                              <MoviePostCard
-                                key={movie.id}
-                                movie={movie}
-                                isVip={isVip}
-                                unlockedKeys={unlockedKeys}
-                                coinLabel={coinLabel}
-                                coinDiscountEvent={resolvedCoinEvent}
-                                onTriggerWatch={handleTriggerWatch}
-                                onRequestVip={() => setVipModalOpen(true)}
-                                onRequestCoinUnlock={(t) => setCoinUnlockTarget(t)}
-                                onOpenDetail={(m) => setDetailMovie(m)}
-                              />
-                            ))}
-                          </div>
-                        ))}
-                      </div>
-
-                      {chunkIdx < chunks.length - 1 && (
-                        <>
-                          {matchingInFeedAd && (
-                            <AdBannerCard
-                              ad={matchingInFeedAd}
-                              onClickAd={(ad) => handleTrackAdClick(ad)}
-                              onOpenVip={() => setVipModalOpen(true)}
-                            />
-                          )}
-                          {matchingSponsor && (
-                            <SponsorBannerCard
-                              sponsor={matchingSponsor}
-                              onClickSponsor={(sp) => handleTrackSponsorClick(sp)}
-                            />
-                          )}
-                          {matchingPromo && (
-                            <PromoVideoCard
-                              promo={matchingPromo}
-                              onClickPromo={(pr) => handleTrackPromoClick(pr)}
-                            />
-                          )}
-                          {matchingDk && (
-                            <DistroKidPromoCardView
-                              card={matchingDk}
-                              variant="spotlight"
-                              onClickCard={(card) => handleTrackDistroKidClick(card)}
-                            />
-                          )}
-                        </>
-                      )}
-                    </React.Fragment>
-                  );
-                });
+                return feedNodes;
               })()}
             </div>
           )}
