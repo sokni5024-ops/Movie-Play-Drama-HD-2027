@@ -8,17 +8,19 @@ import {
   Eye,
   EyeOff,
   Globe,
+  KeyRound,
   Languages,
   Layers,
   Maximize2,
-  Mic,
   Pause,
   Play,
-  Plus,
   RotateCcw,
   Search,
+  Settings,
   Settings2,
   Sliders,
+  Sparkles,
+  Square,
   Trash2,
   Upload,
   Volume2,
@@ -33,14 +35,69 @@ import {
   triggerTextDownload,
   type SubtitleSegment,
 } from '../lib/videoStudioPresets';
+import {
+  DEFAULT_SYSTEM_PROMPT,
+  decodeAudioToMono16k,
+  encodeWav16kChunk,
+  getKeyPoolSummary,
+  loadGeminiKeys,
+  synthesizeGeminiTts,
+  transcribeChunkWithGemini,
+  translateAndPolishWithGemini,
+  type AudioAnalysisReport,
+  type GeminiKeyEntry,
+  type GeminiVoiceName,
+} from '../lib/geminiKeyPool';
+import {
+  StudioProjectSettingsDrawer,
+  type ProjectSettingsState,
+  type TtsProvider,
+} from './studio/StudioProjectSettingsDrawer';
+import { StudioVoiceModal } from './studio/StudioVoiceModal';
+import {
+  StudioTranscribeModal,
+  type SttEngine,
+  type TranscribeConfig,
+} from './studio/StudioTranscribeModal';
+import {
+  StudioCacheAnalysisPanel,
+  type RunDiagnostics,
+} from './studio/StudioCacheAnalysisPanel';
 import { StudioMergerView } from './studio/StudioMergerView';
 import { StudioEditorProView } from './studio/StudioEditorProView';
 
 type StudioMode = 'translator' | 'merger' | 'editor';
-type SttEngine = 'faster_whisper' | 'sensevoice' | 'whisper_web' | 'web_speech';
 
 interface BuiltInVideoTranslateViewProps {
   title?: string;
+}
+
+const SETTINGS_STORAGE_KEY = 'ntb_vt_project_settings_v1';
+
+const DEFAULT_SETTINGS: ProjectSettingsState = {
+  geminiModel: 'gemini-2.5-flash',
+  sourceLang: 'zh-CN',
+  targetLang: 'km',
+  systemPrompt: DEFAULT_SYSTEM_PROMPT,
+  ttsProvider: 'gemini_tts',
+  geminiVoice: 'Kore',
+  origVolume: 20,
+  muteOriginal: false,
+  exportResolution: '720p',
+  burnInSubtitles: true,
+  includeSrtOnExport: true,
+  voxPocketUrl: '',
+};
+
+function loadSavedSettings(): ProjectSettingsState {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<ProjectSettingsState>;
+    return { ...DEFAULT_SETTINGS, ...parsed };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
 }
 
 export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps> = ({
@@ -49,12 +106,23 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
   const [mode, setMode] = useState<StudioMode>('translator');
 
   // Shared Video
+  const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoUrl, setVideoUrl] = useState('');
   const [videoName, setVideoName] = useState('');
   const [videoSizeMb, setVideoSizeMb] = useState(0);
+  const [videoWidth, setVideoWidth] = useState(0);
+  const [videoHeight, setVideoHeight] = useState(0);
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+
+  // Project Settings + Key Pool
+  const [settings, setSettings] = useState<ProjectSettingsState>(() => loadSavedSettings());
+  const [geminiKeys, setGeminiKeys] = useState<GeminiKeyEntry[]>(() => loadGeminiKeys());
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+  const [showVoiceModal, setShowVoiceModal] = useState(false);
+  const [showTranscribeModal, setShowTranscribeModal] = useState(false);
+  const [showCachePanel, setShowCachePanel] = useState(false);
 
   // Translator State
   const [previewLang, setPreviewLang] = useState<'original' | 'khmer'>('khmer');
@@ -64,18 +132,31 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [studioResetKey, setStudioResetKey] = useState(0);
 
-  // Step 1 STT Panel
+  // Step 1 STT Config & Progress
   const [showSttSettings, setShowSttSettings] = useState(true);
-  const [sttEngine, setSttEngine] = useState<SttEngine>('whisper_web');
-  const [whisperModel, setWhisperModel] = useState('whisper-small');
-  const [audioLang, setAudioLang] = useState('zh-CN');
+  const [sttConfig, setSttConfig] = useState<TranscribeConfig>({
+    engine: loadGeminiKeys().length > 0 ? 'gemini' : 'whisper_web',
+    whisperModelId: 'onnx-community/whisper-small',
+    geminiModel: settings.geminiModel,
+    sourceLang: settings.sourceLang,
+    compute: 'auto',
+    precision: 'auto',
+    beamSize: 5,
+    mode: 'single_pass',
+    fastModelId: 'onnx-community/whisper-tiny',
+    useVad: true,
+    deepTranscript: false,
+    polishWithGemini: false,
+  });
   const [modelProgress, setModelProgress] = useState(0);
   const [transcribeProgress, setTranscribeProgress] = useState(0);
   const [statusText, setStatusText] = useState('Ready');
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
-  const [isListening, setIsListening] = useState(false);
   const [isDubbing, setIsDubbing] = useState(false);
   const [playingSegId, setPlayingSegId] = useState<string | null>(null);
+  const [audioAnalysis, setAudioAnalysis] = useState<AudioAnalysisReport | null>(null);
+  const [diagnostics, setDiagnostics] = useState<RunDiagnostics | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
 
@@ -83,20 +164,69 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const srtInputRef = useRef<HTMLInputElement | null>(null);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
-  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const ttsBlobUrlRef = useRef<string | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+  const abortTranscribeRef = useRef(false);
+  const abortDubRef = useRef(false);
+  const cachedSamplesRef = useRef<Float32Array | null>(null);
+
+  const keySummary = useMemo(() => getKeyPoolSummary(geminiKeys), [geminiKeys]);
 
   const addLog = (msg: string) => {
     const stamp = new Date().toLocaleTimeString([], { hour12: false });
-    setLogs((prev) => [`[${stamp}] ${msg}`, ...prev].slice(0, 80));
+    setLogs((prev) => [`[${stamp}] ${msg}`, ...prev].slice(0, 100));
   };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // Ignore storage failures.
+    }
+  }, [settings]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.muted = settings.muteOriginal;
+      videoRef.current.volume = Math.max(0, Math.min(1, settings.origVolume / 100));
+    }
+  }, [settings.muteOriginal, settings.origVolume]);
 
   useEffect(() => {
     return () => {
       if (videoUrl) URL.revokeObjectURL(videoUrl);
+      if (ttsBlobUrlRef.current) URL.revokeObjectURL(ttsBlobUrlRef.current);
+      if (workerRef.current) workerRef.current.terminate();
     };
   }, [videoUrl]);
 
+  const updateSettings = (patch: Partial<ProjectSettingsState>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+    if (patch.geminiModel || patch.sourceLang) {
+      setSttConfig((prev) => ({
+        ...prev,
+        ...(patch.geminiModel ? { geminiModel: patch.geminiModel } : {}),
+        ...(patch.sourceLang ? { sourceLang: patch.sourceLang } : {}),
+      }));
+    }
+  };
+
+  const stopActiveTranscription = () => {
+    abortTranscribeRef.current = true;
+    if (workerRef.current) {
+      try {
+        workerRef.current.postMessage({ type: 'abort' });
+        workerRef.current.terminate();
+      } catch {
+        // Ignore terminate error.
+      }
+      workerRef.current = null;
+    }
+    setIsTranscribing(false);
+  };
+
   const stopAllAudioAndVoice = () => {
+    abortDubRef.current = true;
     if (videoRef.current) {
       videoRef.current.pause();
     }
@@ -105,24 +235,20 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
       ttsAudioRef.current.src = '';
       ttsAudioRef.current = null;
     }
+    if (ttsBlobUrlRef.current) {
+      URL.revokeObjectURL(ttsBlobUrlRef.current);
+      ttsBlobUrlRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // Ignore stop errors if already stopped.
-      }
-      recognitionRef.current = null;
-    }
     setIsPlaying(false);
     setIsDubbing(false);
-    setIsListening(false);
     setPlayingSegId(null);
   };
 
   const handleClearTranscriptOnly = () => {
+    stopActiveTranscription();
     stopAllAudioAndVoice();
     setSegments([]);
     setFilterText('');
@@ -134,12 +260,34 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
     addLog('Cleared all transcript rows and stopped voice playback.');
   };
 
-  const handleClearAllWorkspace = () => {
+  const handleDeleteVideoOnly = () => {
+    stopActiveTranscription();
     stopAllAudioAndVoice();
     if (videoUrl) URL.revokeObjectURL(videoUrl);
+    setVideoFile(null);
     setVideoUrl('');
     setVideoName('');
     setVideoSizeMb(0);
+    setVideoWidth(0);
+    setVideoHeight(0);
+    setDuration(0);
+    setCurrentTime(0);
+    setAudioAnalysis(null);
+    cachedSamplesRef.current = null;
+    if (videoInputRef.current) videoInputRef.current.value = '';
+    addLog('Removed source video.');
+  };
+
+  const handleClearAllWorkspace = () => {
+    stopActiveTranscription();
+    stopAllAudioAndVoice();
+    if (videoUrl) URL.revokeObjectURL(videoUrl);
+    setVideoFile(null);
+    setVideoUrl('');
+    setVideoName('');
+    setVideoSizeMb(0);
+    setVideoWidth(0);
+    setVideoHeight(0);
     setDuration(0);
     setCurrentTime(0);
     setSegments([]);
@@ -147,6 +295,9 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
     setModelProgress(0);
     setTranscribeProgress(0);
     setIsTranslating(false);
+    setAudioAnalysis(null);
+    setDiagnostics(null);
+    cachedSamplesRef.current = null;
     setShowExportMenu(false);
     setShowLogs(false);
     setLogs([]);
@@ -156,32 +307,57 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
     setStudioResetKey((k) => k + 1);
   };
 
-  const handleAddSegment = () => {
-    setSegments((prev) => {
-      const lastEnd = prev.length ? prev[prev.length - 1].endSec : 0;
-      const startSec = Number((lastEnd + 0.2).toFixed(2));
-      return [
-        ...prev,
-        {
-          id: `seg_${Date.now()}_${prev.length + 1}`,
-          startSec,
-          endSec: Number((startSec + 3).toFixed(2)),
-          original: '',
-          khmer: '',
-          dubbed: false,
-        },
-      ];
-    });
-  };
-
   const handleLoadVideoFile = (file?: File | null) => {
     if (!file) return;
+    stopActiveTranscription();
     if (videoUrl) URL.revokeObjectURL(videoUrl);
     const nextUrl = URL.createObjectURL(file);
+    setVideoFile(file);
     setVideoUrl(nextUrl);
     setVideoName(file.name);
     setVideoSizeMb(Number((file.size / (1024 * 1024)).toFixed(1)));
+    setAudioAnalysis(null);
+    cachedSamplesRef.current = null;
+    setModelProgress(0);
+    setTranscribeProgress(0);
     addLog(`Loaded video: ${file.name} (${(file.size / (1024 * 1024)).toFixed(1)} MB)`);
+    setStatusText(`Loaded: ${file.name}`);
+  };
+
+  const ensureAudioDecoded = async (): Promise<{
+    samples16k: Float32Array;
+    analysis: AudioAnalysisReport;
+  }> => {
+    if (cachedSamplesRef.current && audioAnalysis) {
+      return { samples16k: cachedSamplesRef.current, analysis: audioAnalysis };
+    }
+    const source = videoFile || videoUrl;
+    if (!source) throw new Error('Please import a video file first.');
+    setStatusText('Extracting audio track (16kHz mono)...');
+    addLog('Decoding video audio to 16kHz mono PCM for fast transcription...');
+    const decoded = await decodeAudioToMono16k(source, videoSizeMb);
+    cachedSamplesRef.current = decoded.samples16k;
+    setAudioAnalysis(decoded.analysis);
+    if (!duration && decoded.analysis.durationSec > 0) {
+      setDuration(decoded.analysis.durationSec);
+    }
+    addLog(
+      `Audio extracted: ${formatShortClock(decoded.analysis.durationSec)}, RMS ${decoded.analysis.rmsDb} dB, SNR ~${decoded.analysis.estimatedSnrDb} dB.`
+    );
+    return decoded;
+  };
+
+  const handleRefreshAudioAnalysis = async () => {
+    if (!videoFile && !videoUrl) return;
+    try {
+      cachedSamplesRef.current = null;
+      await ensureAudioDecoded();
+      setStatusText('Audio analysis updated');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to decode audio.';
+      setStatusText(`Audio error: ${msg}`);
+      addLog(`Audio decode error: ${msg}`);
+    }
   };
 
   const activeSeg = useMemo(
@@ -222,17 +398,69 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
     setCurrentTime(t);
   };
 
-  const playKhmerTts = async (text: string, segId?: string): Promise<void> => {
+  const playKhmerTts = async (
+    text: string,
+    segId?: string,
+    overrideProvider?: TtsProvider,
+    overrideVoice?: GeminiVoiceName
+  ): Promise<void> => {
     const clean = text.trim();
     if (!clean) return;
     if (segId) setPlayingSegId(segId);
 
+    const activeProvider = overrideProvider || settings.ttsProvider;
+    const voice = overrideVoice || settings.geminiVoice;
+
     try {
-      const url = `/api/translate/tts?lang=km&text=${encodeURIComponent(clean.slice(0, 200))}`;
+      let audioSrc = '';
+      if (ttsBlobUrlRef.current) {
+        URL.revokeObjectURL(ttsBlobUrlRef.current);
+        ttsBlobUrlRef.current = null;
+      }
+
+      if (activeProvider === 'gemini_tts' && getKeyPoolSummary(loadGeminiKeys()).ready > 0) {
+        try {
+          const blobUrl = await synthesizeGeminiTts({
+            text: clean,
+            voiceName: voice,
+            onKeysUpdated: setGeminiKeys,
+            onKeyRotated: (from, to, reason) =>
+              addLog(`TTS rotated ${from} → ${to} (${reason})`),
+          });
+          ttsBlobUrlRef.current = blobUrl;
+          audioSrc = blobUrl;
+        } catch (err) {
+          addLog(
+            `Gemini TTS unavailable (${err instanceof Error ? err.message : 'fallback'}), using Free TTS.`
+          );
+        }
+      } else if (activeProvider === 'voxpocket' && settings.voxPocketUrl.trim()) {
+        try {
+          const base = settings.voxPocketUrl.trim().replace(/\/+$/, '');
+          const res = await fetch(`${base}/tts`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: clean, lang: settings.targetLang }),
+          });
+          if (res.ok) {
+            const blob = await res.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            ttsBlobUrlRef.current = blobUrl;
+            audioSrc = blobUrl;
+          }
+        } catch {
+          addLog('VoxPocket v5 unreachable, falling back to Free TTS.');
+        }
+      }
+
+      if (!audioSrc) {
+        audioSrc = `/api/translate/tts?lang=${encodeURIComponent(settings.targetLang)}&text=${encodeURIComponent(clean.slice(0, 200))}`;
+      }
+
       if (ttsAudioRef.current) {
         ttsAudioRef.current.pause();
       }
-      const audio = new Audio(url);
+      const audio = new Audio(audioSrc);
       ttsAudioRef.current = audio;
       await new Promise<void>((resolve) => {
         audio.onended = () => resolve();
@@ -264,38 +492,82 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
     addLog(`Imported ${parsed.length} segments from ${file.name}`);
   };
 
-  const handleTranslateAll = async () => {
+  const handleTranslateAll = async (sourceList?: SubtitleSegment[], polishOnly = false) => {
     if (isTranslating) return;
-    const targets = segments.filter((s) => s.original.trim());
+    const baseList = sourceList || segments;
+    const targets = baseList.filter((s) => (polishOnly ? s.khmer.trim() : s.original.trim()));
     if (!targets.length) {
-      setStatusText('No original text to translate');
+      setStatusText(polishOnly ? 'No Khmer text to polish' : 'No original text to translate');
       return;
     }
     setIsTranslating(true);
     setTranscribeProgress(5);
-    setStatusText('Translating to Khmer...');
-    addLog(`Translating ${targets.length} segment(s) (${audioLang} → Khmer)...`);
+    setStatusText(polishOnly ? 'Polishing Khmer with Gemini...' : 'Translating to Khmer...');
+
+    const hasKeys = getKeyPoolSummary(loadGeminiKeys()).ready > 0;
+    addLog(
+      `${polishOnly ? 'Polishing' : 'Translating'} ${targets.length} line(s) via ${
+        hasKeys ? `Gemini (${settings.geminiModel}) with auto-rotation` : 'Free Translator Proxy'
+      }...`
+    );
 
     try {
-      const next = [...segments];
-      const batchSize = 10;
+      const next = [...baseList];
+      const batchSize = hasKeys ? 20 : 10;
+
       for (let i = 0; i < next.length; i += batchSize) {
         const slice = next.slice(i, i + batchSize);
-        const lines = slice.map((s) => s.original || '');
-        const res = await fetch('/api/translate/text', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            lines,
-            sourceLang: audioLang,
-            targetLang: 'km',
-          }),
-        });
-        if (!res.ok) throw new Error(`Translate server error (${res.status})`);
-        const data = (await res.json()) as { ok?: boolean; translations?: string[]; engine?: string };
-        const trs = data.translations || [];
-        slice.forEach((seg, idx) => {
-          const translated = (trs[idx] || '').trim();
+        const lines = slice.map((s) => (polishOnly ? s.khmer || s.original : s.original || ''));
+        let translatedLines: string[] = [];
+
+        if (hasKeys) {
+          try {
+            translatedLines = await translateAndPolishWithGemini({
+              lines,
+              sourceLang: settings.sourceLang,
+              targetLang: settings.targetLang,
+              systemPrompt: settings.systemPrompt,
+              model: settings.geminiModel,
+              mode: polishOnly ? 'polish' : 'translate',
+              onKeysUpdated: setGeminiKeys,
+              onKeyRotated: (from, to, reason) =>
+                addLog(`Key auto-rotated: ${from} → ${to} (${reason})`),
+            });
+          } catch (gemErr) {
+            if (polishOnly) throw gemErr;
+            addLog(
+              `Gemini translate failed (${gemErr instanceof Error ? gemErr.message : 'error'}), switching to Free proxy...`
+            );
+            const res = await fetch('/api/translate/text', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                lines,
+                sourceLang: settings.sourceLang,
+                targetLang: settings.targetLang,
+              }),
+            });
+            if (!res.ok) throw new Error(`Translate server error (${res.status})`);
+            const data = (await res.json()) as { translations?: string[] };
+            translatedLines = data.translations || [];
+          }
+        } else {
+          const res = await fetch('/api/translate/text', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              lines,
+              sourceLang: settings.sourceLang,
+              targetLang: settings.targetLang,
+            }),
+          });
+          if (!res.ok) throw new Error(`Translate server error (${res.status})`);
+          const data = (await res.json()) as { translations?: string[] };
+          translatedLines = data.translations || [];
+        }
+
+        slice.forEach((_, idx) => {
+          const translated = (translatedLines[idx] || '').trim();
           if (translated) {
             const globalIdx = i + idx;
             next[globalIdx] = {
@@ -309,7 +581,7 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
         setTranscribeProgress(Math.min(100, Math.round(((i + batchSize) / next.length) * 100)));
       }
       setStatusText(`Translated ${next.length} segments to Khmer`);
-      addLog('Khmer translation complete! Click Play or edge-tts to preview audio.');
+      addLog('Khmer translation complete! Click Play or edge-tts to preview voice.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Translation failed.';
       setStatusText(`Error: ${msg}`);
@@ -319,8 +591,259 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
     }
   };
 
-  const handleBatchEdgeTts = async () => {
+  const runGeminiCloudTranscription = async (config: TranscribeConfig) => {
+    const readyCount = getKeyPoolSummary(loadGeminiKeys()).ready;
+    if (readyCount === 0) {
+      setStatusText('Add a Gemini API key in Settings first');
+      addLog('No ready Gemini API keys found. Opening Project Settings → API Key Pool...');
+      setShowSettingsDrawer(true);
+      return;
+    }
+
+    abortTranscribeRef.current = false;
+    setIsTranscribing(true);
+    setModelProgress(100);
+    setTranscribeProgress(5);
+    const startedAt = performance.now();
+    let rotations = 0;
+
+    try {
+      const { samples16k, analysis } = await ensureAudioDecoded();
+      const totalDur = analysis.durationSec || duration;
+      if (totalDur <= 0.2) throw new Error('Video contains no decodable audio track.');
+
+      const chunkSec = config.deepTranscript ? 45 : 75;
+      const totalChunks = Math.max(1, Math.ceil(totalDur / chunkSec));
+      const collected: SubtitleSegment[] = [];
+      setSegments([]);
+
+      addLog(
+        `Starting Gemini (${config.geminiModel}) transcription: ${totalChunks} chunk(s), auto key-rotation enabled (${readyCount} ready keys).`
+      );
+
+      for (let c = 0; c < totalChunks; c++) {
+        if (abortTranscribeRef.current) {
+          setStatusText('Transcription stopped');
+          addLog('Transcription aborted by user.');
+          return;
+        }
+        const startSec = c * chunkSec;
+        const endSec = Math.min(totalDur, startSec + chunkSec);
+        setStatusText(
+          `Gemini transcribing chunk ${c + 1}/${totalChunks} (${formatShortClock(startSec)}–${formatShortClock(endSec)})...`
+        );
+
+        const wav = encodeWav16kChunk(samples16k, startSec, endSec);
+        const batch = await transcribeChunkWithGemini({
+          base64Wav: wav.base64,
+          startOffsetSec: startSec,
+          chunkDurationSec: wav.durationSec,
+          sourceLang: config.sourceLang,
+          targetLang: settings.targetLang,
+          systemPrompt: settings.systemPrompt,
+          model: config.geminiModel,
+          deepTranscript: config.deepTranscript,
+          onKeysUpdated: setGeminiKeys,
+          onKeyRotated: (from, to, reason) => {
+            rotations += 1;
+            addLog(`Auto-switched API key: ${from} → ${to} (${reason})`);
+          },
+        });
+
+        collected.push(...batch);
+        setSegments([...collected]);
+        setTranscribeProgress(Math.round(((c + 1) / totalChunks) * 100));
+        addLog(`Chunk ${c + 1}/${totalChunks} done (+${batch.length} lines with Khmer).`);
+      }
+
+      const elapsedSec = Number(((performance.now() - startedAt) / 1000).toFixed(1));
+      setDiagnostics({
+        engine: 'Gemini API Cloud',
+        model: config.geminiModel,
+        chunks: totalChunks,
+        segmentCount: collected.length,
+        elapsedSec,
+        durationSec: totalDur,
+        keyRotations: rotations,
+        cacheHit: false,
+        timestamp: new Date().toLocaleTimeString([], { hour12: false }),
+      });
+      setStatusText(`Done: ${collected.length} lines in ${elapsedSec}s`);
+      addLog(
+        `Transcription + Khmer translation finished: ${collected.length} lines in ${elapsedSec}s (${rotations} key rotation(s)).`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gemini transcription failed.';
+      setStatusText(`Error: ${msg}`);
+      addLog(`Gemini error: ${msg}`);
+    } finally {
+      setIsTranscribing(false);
+    }
+  };
+
+  const runWhisperWebTranscription = async (config: TranscribeConfig) => {
+    abortTranscribeRef.current = false;
+    setIsTranscribing(true);
+    setModelProgress(5);
+    setTranscribeProgress(0);
+
+    try {
+      const { samples16k, analysis } = await ensureAudioDecoded();
+      const totalDur = analysis.durationSec || duration;
+      if (totalDur <= 0.2) throw new Error('Video contains no decodable audio track.');
+
+      const modelId =
+        config.mode === 'fast_hybrid' ? config.fastModelId : config.whisperModelId;
+      const engineLabel =
+        config.engine === 'faster_whisper'
+          ? 'Faster-Whisper (Web)'
+          : config.engine === 'sensevoice'
+            ? 'SenseVoice (Whisper WASM)'
+            : 'Whisper Web (ONNX q8)';
+
+      addLog(`Launching ${engineLabel} worker with ${modelId}...`);
+      setStatusText(`Loading ${modelId}...`);
+      setSegments([]);
+
+      if (workerRef.current) {
+        workerRef.current.terminate();
+      }
+      const worker = new Worker(new URL('../workers/whisperWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+      workerRef.current = worker;
+
+      const accumulated: SubtitleSegment[] = [];
+
+      await new Promise<void>((resolve, reject) => {
+        worker.onmessage = (
+          ev: MessageEvent<{
+            type: string;
+            message?: string;
+            progress?: number;
+            file?: string;
+            segments?: Array<{ startSec: number; endSec: number; original: string }>;
+            chunkIndex?: number;
+            totalChunks?: number;
+            count?: number;
+            chunks?: number;
+            elapsedSec?: number;
+            cacheHit?: boolean;
+            modelId?: string;
+          }>
+        ) => {
+          const d = ev.data;
+          if (d.type === 'status' && d.message) {
+            setStatusText(d.message);
+          } else if (d.type === 'model_progress' && typeof d.progress === 'number') {
+            setModelProgress(d.progress);
+          } else if (d.type === 'chunk_result' && d.segments?.length) {
+            const added = d.segments.map((s, idx) => ({
+              id: `wh_${Date.now()}_${d.chunkIndex || 0}_${idx}`,
+              startSec: s.startSec,
+              endSec: s.endSec,
+              original: s.original,
+              khmer: '',
+              dubbed: false,
+            }));
+            accumulated.push(...added);
+            setSegments([...accumulated]);
+            addLog(
+              `Chunk ${d.chunkIndex}/${d.totalChunks} transcribed (+${added.length} line(s)).`
+            );
+          } else if (d.type === 'transcribe_progress' && typeof d.progress === 'number') {
+            setTranscribeProgress(d.progress);
+            setStatusText(`Transcribing chunk ${d.chunkIndex}/${d.totalChunks}...`);
+          } else if (d.type === 'done') {
+            setTranscribeProgress(100);
+            setDiagnostics({
+              engine: engineLabel,
+              model: d.modelId || modelId,
+              chunks: d.chunks || 1,
+              segmentCount: d.count || accumulated.length,
+              elapsedSec: d.elapsedSec || 0,
+              durationSec: totalDur,
+              keyRotations: 0,
+              cacheHit: Boolean(d.cacheHit),
+              timestamp: new Date().toLocaleTimeString([], { hour12: false }),
+            });
+            addLog(
+              `Whisper finished: ${d.count || accumulated.length} lines in ${d.elapsedSec || 0}s (cache hit: ${d.cacheHit ? 'YES' : 'NO'}).`
+            );
+            setStatusText(`Done: ${d.count || accumulated.length} lines`);
+            resolve();
+          } else if (d.type === 'aborted') {
+            setStatusText('Transcription stopped');
+            resolve();
+          } else if (d.type === 'error') {
+            reject(new Error(d.message || 'Whisper worker error.'));
+          }
+        };
+
+        worker.onerror = (err) => {
+          reject(new Error(err.message || 'Failed to start Whisper Web Worker.'));
+        };
+
+        const transferable = samples16k.slice();
+        worker.postMessage(
+          {
+            type: 'transcribe',
+            modelId,
+            language: config.sourceLang,
+            audio: transferable,
+            durationSec: totalDur,
+            chunkLengthSec: config.deepTranscript ? 15 : 20,
+          },
+          [transferable.buffer]
+        );
+      });
+
+      worker.terminate();
+      workerRef.current = null;
+
+      if (!abortTranscribeRef.current && accumulated.length > 0) {
+        if (config.polishWithGemini || getKeyPoolSummary(loadGeminiKeys()).ready > 0) {
+          addLog('Auto-translating transcribed lines to Khmer...');
+          await handleTranslateAll(accumulated, false);
+        } else {
+          addLog('Click Translate to convert transcribed lines into Khmer.');
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Whisper transcription failed.';
+      setStatusText(`Error: ${msg}`);
+      addLog(`Whisper error: ${msg}`);
+    } finally {
+      if (workerRef.current) {
+        workerRef.current.terminate();
+        workerRef.current = null;
+      }
+      setIsTranscribing(false);
+    }
+  };
+
+  const handleStartTranscription = async (customConfig?: TranscribeConfig) => {
+    if (isTranscribing) {
+      stopActiveTranscription();
+      setStatusText('Stopped');
+      return;
+    }
+    if (!videoFile && !videoUrl) {
+      setStatusText('Import a video first');
+      videoInputRef.current?.click();
+      return;
+    }
+    const cfg = customConfig || sttConfig;
+    if (cfg.engine === 'gemini') {
+      await runGeminiCloudTranscription(cfg);
+    } else {
+      await runWhisperWebTranscription(cfg);
+    }
+  };
+
+  const handleBatchTts = async () => {
     if (isDubbing) {
+      abortDubRef.current = true;
       ttsAudioRef.current?.pause();
       setIsDubbing(false);
       setPlayingSegId(null);
@@ -332,87 +855,28 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
       setStatusText('Please translate text to Khmer first.');
       return;
     }
+    abortDubRef.current = false;
     setIsDubbing(true);
-    setStatusText(`edge-tts playing ${readyRows.length} Khmer lines...`);
-    addLog(`Starting edge-tts Khmer voice playback (${readyRows.length} lines).`);
+    const providerLabel =
+      settings.ttsProvider === 'gemini_tts' && keySummary.ready > 0
+        ? `Gemini TTS (${settings.geminiVoice})`
+        : settings.ttsProvider === 'voxpocket' && settings.voxPocketUrl
+          ? 'VoxPocket v5'
+          : 'edge-tts (Free)';
+    setStatusText(`${providerLabel} playing ${readyRows.length} Khmer lines...`);
+    addLog(`Starting ${providerLabel} voice playback (${readyRows.length} lines).`);
     for (let i = 0; i < readyRows.length; i++) {
+      if (abortDubRef.current) break;
       const row = readyRows[i];
       if (videoRef.current) videoRef.current.currentTime = row.startSec;
       await playKhmerTts(row.khmer, row.id);
       setSegments((prev) => prev.map((s) => (s.id === row.id ? { ...s, dubbed: true } : s)));
-      if (i < readyRows.length - 1) {
-        await new Promise((r) => setTimeout(r, 150));
+      if (i < readyRows.length - 1 && !abortDubRef.current) {
+        await new Promise((r) => setTimeout(r, 120));
       }
     }
     setIsDubbing(false);
-    setStatusText('edge-tts playback finished');
-  };
-
-  const handleStartLiveSpeechTranscribe = () => {
-    if (isListening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setIsListening(false);
-      setStatusText('Stopped live transcription');
-      return;
-    }
-
-    const SpeechRec =
-      (window as unknown as { SpeechRecognition?: new () => { lang: string; continuous: boolean; interimResults: boolean; onresult: (ev: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void; onerror: () => void; onend: () => void; start: () => void; stop: () => void } }).SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: new () => { lang: string; continuous: boolean; interimResults: boolean; onresult: (ev: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void; onerror: () => void; onend: () => void; start: () => void; stop: () => void } }).webkitSpeechRecognition;
-
-    if (!SpeechRec) {
-      setModelProgress(100);
-      setStatusText('Browser lacks Web Speech — use Import SRT');
-      addLog('Web Speech Recognition not available in this browser. Import an .SRT / .VTT file or paste dialogue.');
-      srtInputRef.current?.click();
-      return;
-    }
-
-    const rec = new SpeechRec();
-    rec.lang = audioLang === 'auto' ? 'zh-CN' : audioLang;
-    rec.continuous = true;
-    rec.interimResults = false;
-    setModelProgress(100);
-    setTranscribeProgress(20);
-    setIsListening(true);
-    setStatusText('Listening via Browser Speech...');
-    addLog(`Started speech-to-text (${sttEngine} / ${rec.lang}).`);
-
-    rec.onresult = (ev) => {
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        if (!ev.results[i].isFinal) continue;
-        const txt = ev.results[i][0]?.transcript?.trim();
-        if (!txt) continue;
-        setSegments((prev) => {
-          const lastEnd = prev.length ? prev[prev.length - 1].endSec : 0;
-          const start = videoRef.current?.currentTime ? Number(videoRef.current.currentTime.toFixed(2)) : Number((lastEnd + 0.2).toFixed(2));
-          return [
-            ...prev,
-            {
-              id: `mic_${Date.now()}_${i}`,
-              startSec: start,
-              endSec: Number((start + 2.8).toFixed(2)),
-              original: txt,
-              khmer: '',
-              dubbed: false,
-            },
-          ];
-        });
-        addLog(`Transcribed: ${txt}`);
-      }
-    };
-    rec.onerror = () => {
-      setIsListening(false);
-      setStatusText('Mic permission denied or unavailable.');
-    };
-    rec.onend = () => {
-      setIsListening(false);
-      setTranscribeProgress(100);
-      setStatusText('Transcription ended');
-    };
-
-    recognitionRef.current = rec;
-    rec.start();
+    setStatusText('Voice playback finished');
   };
 
   const handleExportFormat = (fmt: 'srt_km' | 'srt_orig' | 'srt_both' | 'vtt_km' | 'txt_km') => {
@@ -420,24 +884,36 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
     const base = (videoName || 'NTB-Drama').replace(/\.[^.]+$/, '');
     if (fmt === 'srt_km') {
       const body = segments
-        .map((s, idx) => `${idx + 1}\n${formatSrtTime(s.startSec)} --> ${formatSrtTime(s.endSec)}\n${s.khmer.trim() || s.original.trim()}`)
+        .map(
+          (s, idx) =>
+            `${idx + 1}\n${formatSrtTime(s.startSec)} --> ${formatSrtTime(s.endSec)}\n${s.khmer.trim() || s.original.trim()}`
+        )
         .join('\n\n');
       triggerTextDownload(body, `${base}.km.srt`);
     } else if (fmt === 'srt_orig') {
       const body = segments
-        .map((s, idx) => `${idx + 1}\n${formatSrtTime(s.startSec)} --> ${formatSrtTime(s.endSec)}\n${s.original.trim()}`)
+        .map(
+          (s, idx) =>
+            `${idx + 1}\n${formatSrtTime(s.startSec)} --> ${formatSrtTime(s.endSec)}\n${s.original.trim()}`
+        )
         .join('\n\n');
       triggerTextDownload(body, `${base}.orig.srt`);
     } else if (fmt === 'srt_both') {
       const body = segments
-        .map((s, idx) => `${idx + 1}\n${formatSrtTime(s.startSec)} --> ${formatSrtTime(s.endSec)}\n${s.khmer.trim()}\n${s.original.trim()}`)
+        .map(
+          (s, idx) =>
+            `${idx + 1}\n${formatSrtTime(s.startSec)} --> ${formatSrtTime(s.endSec)}\n${s.khmer.trim()}\n${s.original.trim()}`
+        )
         .join('\n\n');
       triggerTextDownload(body, `${base}.bilingual.srt`);
     } else if (fmt === 'vtt_km') {
       const body =
         'WEBVTT\n\n' +
         segments
-          .map((s) => `${formatVttTime(s.startSec)} --> ${formatVttTime(s.endSec)}\n${s.khmer.trim() || s.original.trim()}`)
+          .map(
+            (s) =>
+              `${formatVttTime(s.startSec)} --> ${formatVttTime(s.endSec)}\n${s.khmer.trim() || s.original.trim()}`
+          )
           .join('\n\n');
       triggerTextDownload(body, `${base}.km.vtt`, 'text/vtt');
     } else {
@@ -450,7 +926,7 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
   return (
     <div className="w-full h-full overflow-y-auto bg-[#0B111A] text-slate-100 p-2.5 sm:p-4">
       <div className="max-w-5xl mx-auto space-y-4 pb-8">
-        {/* Top Studio Mode Switcher + Import Video (Matches Screenshots) */}
+        {/* Top Studio Mode Switcher + API Keys + Gear Settings + Import Video */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-[#131B2E] border border-white/10 p-2.5 sm:px-3.5">
           <div className="inline-flex items-center rounded-xl bg-[#0B111A] border border-white/10 p-1 gap-1">
             <button
@@ -494,7 +970,30 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
             </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowSettingsDrawer(true)}
+              title="Manage Gemini API Key Pool & Project Settings"
+              className={`min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold ${
+                keySummary.ready > 0
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                  : 'bg-[#0B111A] border-white/15 text-slate-300 hover:text-white'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span className="font-mono text-[11px]">
+                {keySummary.ready}/{keySummary.total} Keys
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSettingsDrawer(true)}
+              title="Project Settings"
+              className="min-h-[38px] w-[38px] inline-flex items-center justify-center rounded-xl bg-[#0B111A] hover:bg-[#1A243D] border border-white/15 text-slate-200"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={handleClearAllWorkspace}
@@ -502,7 +1001,7 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
               className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/70 hover:bg-rose-900 border border-rose-500/40 text-rose-200 text-xs font-bold shrink-0"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear All</span>
+              <span className="hidden sm:inline">Clear All</span>
             </button>
             <button
               type="button"
@@ -545,7 +1044,10 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
             <div className="rounded-2xl bg-[#131B2E] border border-white/10 p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs sm:text-sm font-bold text-white">
-                  Preview Monitor <span className="text-slate-400 font-normal">· 16:9</span>
+                  Preview Monitor{' '}
+                  <span className="text-slate-400 font-normal">
+                    · {videoWidth && videoHeight ? `${videoWidth}×${videoHeight}` : '16:9'}
+                  </span>
                 </div>
                 <div className="inline-flex rounded-xl bg-[#0B111A] border border-white/10 p-0.5">
                   <button
@@ -575,7 +1077,13 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                     ref={videoRef}
                     src={videoUrl}
                     playsInline
-                    onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+                    onLoadedMetadata={(e) => {
+                      setDuration(e.currentTarget.duration || 0);
+                      setVideoWidth(e.currentTarget.videoWidth || 0);
+                      setVideoHeight(e.currentTarget.videoHeight || 0);
+                      e.currentTarget.muted = settings.muteOriginal;
+                      e.currentTarget.volume = Math.max(0, Math.min(1, settings.origVolume / 100));
+                    }}
                     onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                     onEnded={() => setIsPlaying(false)}
                     className="w-full h-full object-contain"
@@ -587,7 +1095,9 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                     className="text-center space-y-2 p-6 text-slate-400 hover:text-amber-300 transition-colors"
                   >
                     <Upload className="w-8 h-8 mx-auto opacity-80" />
-                    <div className="text-xs font-bold">ចុច Import Video ដើម្បីមើល និងបកប្រែរឿងផ្ទាល់</div>
+                    <div className="text-xs font-bold">
+                      ចុច Import Video ដើម្បីមើល និងបកប្រែរឿងផ្ទាល់
+                    </div>
                     <div className="text-[10px] opacity-70">{title} · MP4, MOV, WebM, MKV</div>
                   </button>
                 )}
@@ -650,14 +1160,14 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                       {formatShortClock(currentTime)} / {formatShortClock(duration)}
                     </span>
                     <span className="hidden sm:inline text-slate-400">
-                      {videoSizeMb ? `MP4 · ${videoSizeMb} MB` : 'Ready'}
+                      {videoSizeMb ? `${videoSizeMb} MB` : 'Ready'}
                     </span>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Segments Action Bar (Matches Screenshot 11) */}
+            {/* Segments Action Bar (Add Line button REMOVED as requested) */}
             <div className="rounded-2xl bg-[#131B2E] border border-white/10 p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs sm:text-sm font-bold text-white">
@@ -681,11 +1191,17 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleStartLiveSpeechTranscribe}
+                  onClick={() =>
+                    isTranscribing ? stopActiveTranscription() : setShowTranscribeModal(true)
+                  }
                   className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A243D] hover:bg-[#243254] border border-white/15 text-xs font-bold text-white"
                 >
-                  <Mic className={`w-3.5 h-3.5 ${isListening ? 'text-rose-400 animate-pulse' : ''}`} />
-                  <span>{isListening ? 'Stop Mic' : 'Transcribe'}</span>
+                  {isTranscribing ? (
+                    <Square className="w-3.5 h-3.5 text-rose-400" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                  )}
+                  <span>{isTranscribing ? 'Stop Transcribe' : 'Transcribe'}</span>
                 </button>
                 <button
                   type="button"
@@ -706,11 +1222,17 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleBatchEdgeTts()}
+                  onClick={() => void handleBatchTts()}
                   className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-900/70 hover:bg-emerald-800 border border-emerald-500/40 text-xs font-bold text-emerald-200"
                 >
                   <Volume2 className="w-3.5 h-3.5" />
-                  <span>{isDubbing ? 'Stop Voice' : 'edge-tts (អានអត្ថបទ · ឥតគិតថ្លៃ)'}</span>
+                  <span>
+                    {isDubbing
+                      ? 'Stop Voice'
+                      : settings.ttsProvider === 'gemini_tts' && keySummary.ready > 0
+                        ? `Play Voice (${settings.geminiVoice})`
+                        : 'edge-tts (អានអត្ថបទ · ឥតគិតថ្លៃ)'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -721,12 +1243,18 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                       : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
                   }`}
                 >
-                  {showSubtitleOnVideo ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  <span>{showSubtitleOnVideo ? 'Subtitle បិទ (Video)' : 'Subtitle បើក (Video)'}</span>
+                  {showSubtitleOnVideo ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {showSubtitleOnVideo ? 'Subtitle បិទ (Video)' : 'Subtitle បើក (Video)'}
+                  </span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleBatchEdgeTts()}
+                  onClick={() => void handleBatchTts()}
                   className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold"
                 >
                   <Waves className="w-3.5 h-3.5" />
@@ -742,15 +1270,7 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                 </button>
                 <button
                   type="button"
-                  onClick={handleAddSegment}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A243D] hover:bg-[#243254] border border-white/15 text-xs font-bold text-slate-200"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Line</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!segments.length && !isDubbing && !isListening}
+                  disabled={!segments.length && !isDubbing && !isTranscribing}
                   onClick={handleClearTranscriptOnly}
                   className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/70 hover:bg-rose-900 border border-rose-500/40 disabled:opacity-40 text-xs font-bold text-rose-200"
                 >
@@ -768,19 +1288,49 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                     <ChevronDown className="w-3.5 h-3.5" />
                   </button>
                   {showExportMenu && (
-                    <div className="absolute right-0 mt-1.5 z-20 w-44 rounded-xl bg-[#0B111A] border border-white/15 shadow-xl p-1 text-xs">
-                      <button type="button" onClick={() => handleExportFormat('srt_km')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white">SRT Khmer</button>
-                      <button type="button" onClick={() => handleExportFormat('srt_both')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white">SRT Bilingual (2 ភាសា)</button>
-                      <button type="button" onClick={() => handleExportFormat('srt_orig')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-slate-300">SRT Original</button>
-                      <button type="button" onClick={() => handleExportFormat('vtt_km')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white">WebVTT (.vtt)</button>
-                      <button type="button" onClick={() => handleExportFormat('txt_km')} className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white">Plain Text (.txt)</button>
+                    <div className="absolute right-0 mt-1.5 z-20 w-48 rounded-xl bg-[#0B111A] border border-white/15 shadow-xl p-1 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => handleExportFormat('srt_km')}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white"
+                      >
+                        SRT Khmer
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExportFormat('srt_both')}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white"
+                      >
+                        SRT Bilingual (2 ភាសា)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExportFormat('srt_orig')}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-slate-300"
+                      >
+                        SRT Original
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExportFormat('vtt_km')}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white"
+                      >
+                        WebVTT (.vtt)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExportFormat('txt_km')}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white"
+                      >
+                        Plain Text (.txt)
+                      </button>
                     </div>
                   )}
                 </div>
               </div>
             </div>
 
-            {/* STEP 1 · SPEECH-TO-TEXT (Matches Screenshots 9 & 11) */}
+            {/* STEP 1 · SPEECH-TO-TEXT (Matches reference screenshots) */}
             <div className="rounded-2xl bg-[#131B2E] border border-white/10 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -788,59 +1338,128 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                     STEP 1 · SPEECH-TO-TEXT
                   </span>
                   <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold">
-                    Free Local / Browser
+                    {sttConfig.engine === 'gemini'
+                      ? 'Cloud · Fast Multi-Key'
+                      : 'Free Local / Browser'}
                   </span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowSttSettings((v) => !v)}
+                  onClick={() => setShowTranscribeModal(true)}
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-400 hover:text-blue-300"
                 >
                   <Settings2 className="w-3.5 h-3.5" />
-                  <span>{showSttSettings ? 'Hide Settings' : 'Settings...'}</span>
+                  <span>Settings...</span>
                 </button>
               </div>
 
-              <div className="flex flex-wrap gap-2">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B111A] border border-white/10 text-[11px] text-slate-300">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCachePanel((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
+                    showCachePanel
+                      ? 'bg-blue-600/20 border-blue-500/50 text-blue-200'
+                      : 'bg-[#0B111A] border-white/10 text-slate-300 hover:border-white/25'
+                  }`}
+                >
                   <Activity className="w-3.5 h-3.5 text-emerald-400" />
-                  Cache &amp; Analysis
+                  <span>Cache &amp; Analysis</span>
                   <span className="px-1.5 rounded bg-emerald-600/30 text-emerald-300 font-mono text-[10px]">
                     {segments.length}
                   </span>
-                </span>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/60 border border-emerald-500/35 text-[11px] text-emerald-300 font-bold">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowVoiceModal(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-500/35 text-[11px] text-emerald-300 font-bold"
+                >
                   <Waves className="w-3.5 h-3.5" />
-                  VoxPocket v5
-                </span>
+                  <span>VoxPocket v5</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSttSettings((v) => !v)}
+                  className="ml-auto text-[11px] text-slate-400 hover:text-white"
+                >
+                  {showSttSettings ? 'Hide' : 'Show'}
+                </button>
               </div>
+
+              <StudioCacheAnalysisPanel
+                open={showCachePanel}
+                analysis={audioAnalysis}
+                diagnostics={diagnostics}
+                onRefreshAnalysis={() => void handleRefreshAudioAnalysis()}
+                hasVideo={Boolean(videoFile || videoUrl)}
+              />
 
               {showSttSettings && (
                 <>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {([
-                      { id: 'faster_whisper', label: 'Faster-Whisper', sub: 'Browser · Free', icon: <Cpu className="w-3.5 h-3.5" /> },
-                      { id: 'sensevoice', label: 'SenseVoice', sub: 'Chinese · Free', icon: <Zap className="w-3.5 h-3.5" /> },
-                      { id: 'whisper_web', label: 'Whisper Web', sub: 'Browser · Free', icon: <Globe className="w-3.5 h-3.5" /> },
-                      { id: 'web_speech', label: 'Live Mic STT', sub: 'Realtime · Free', icon: <Mic className="w-3.5 h-3.5" /> },
+                      {
+                        id: 'faster_whisper',
+                        label: 'Faster-Whisper',
+                        sub: 'Browser · Free',
+                        icon: <Cpu className="w-3.5 h-3.5" />,
+                        gold: false,
+                      },
+                      {
+                        id: 'sensevoice',
+                        label: 'SenseVoice',
+                        sub: 'Chinese · Free',
+                        icon: <Zap className="w-3.5 h-3.5" />,
+                        gold: false,
+                      },
+                      {
+                        id: 'whisper_web',
+                        label: 'Whisper Web',
+                        sub: 'Browser · Free',
+                        icon: <Globe className="w-3.5 h-3.5" />,
+                        gold: false,
+                      },
+                      {
+                        id: 'gemini',
+                        label: 'Gemini API',
+                        sub: 'Cloud · Fast',
+                        icon: <Sparkles className="w-3.5 h-3.5" />,
+                        gold: true,
+                      },
                     ] as const).map((eng) => {
-                      const active = sttEngine === eng.id;
+                      const active = sttConfig.engine === eng.id;
                       return (
                         <button
                           key={eng.id}
                           type="button"
-                          onClick={() => setSttEngine(eng.id)}
+                          onClick={() =>
+                            setSttConfig((prev) => ({ ...prev, engine: eng.id as SttEngine }))
+                          }
                           className={`text-left rounded-xl p-3 border transition-colors ${
-                            active
-                              ? 'border-blue-500 bg-blue-600/15 ring-1 ring-blue-500/40'
-                              : 'border-white/10 bg-[#0B111A] hover:border-white/25'
+                            eng.gold
+                              ? active
+                                ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400/60'
+                                : 'border-amber-500/45 bg-amber-500/10 hover:bg-amber-500/15'
+                              : active
+                                ? 'border-blue-500 bg-blue-600/15 ring-1 ring-blue-500/40'
+                                : 'border-white/10 bg-[#0B111A] hover:border-white/25'
                           }`}
                         >
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                          <div
+                            className={`flex items-center gap-1.5 text-xs font-bold ${
+                              eng.gold ? 'text-amber-300' : 'text-white'
+                            }`}
+                          >
                             {eng.icon}
                             <span className="truncate">{eng.label}</span>
                           </div>
-                          <div className="text-[10px] text-slate-400 mt-0.5">{eng.sub}</div>
+                          <div
+                            className={`text-[10px] mt-0.5 ${
+                              eng.gold ? 'text-amber-200/80' : 'text-slate-400'
+                            }`}
+                          >
+                            {eng.sub}
+                          </div>
                         </button>
                       );
                     })}
@@ -848,23 +1467,55 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
 
                   <div className="rounded-xl bg-[#0B111A] border border-white/10 p-3.5 space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {sttConfig.engine === 'gemini' ? (
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-amber-300">
+                            Gemini Cloud Model (Auto Key Rotation)
+                          </label>
+                          <select
+                            value={sttConfig.geminiModel}
+                            onChange={(e) => {
+                              setSttConfig((prev) => ({ ...prev, geminiModel: e.target.value }));
+                              updateSettings({ geminiModel: e.target.value });
+                            }}
+                            className="w-full px-3 py-2 rounded-xl bg-[#131B2E] border border-amber-500/35 text-xs text-white"
+                          >
+                            <option value="gemini-2.5-flash">gemini-2.5-flash (Fastest · Recommended)</option>
+                            <option value="gemini-2.5-pro">gemini-2.5-pro (Highest Accuracy)</option>
+                            <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                          </select>
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-400">
+                            Whisper Model (In-Browser ONNX)
+                          </label>
+                          <select
+                            value={sttConfig.whisperModelId}
+                            onChange={(e) =>
+                              setSttConfig((prev) => ({ ...prev, whisperModelId: e.target.value }))
+                            }
+                            className="w-full px-3 py-2 rounded-xl bg-[#131B2E] border border-white/15 text-xs text-white"
+                          >
+                            <option value="onnx-community/whisper-tiny">whisper-tiny (Fastest)</option>
+                            <option value="onnx-community/whisper-base">whisper-base (Balanced)</option>
+                            <option value="onnx-community/whisper-small">whisper-small (Recommended)</option>
+                            <option value="onnx-community/whisper-large-v3-turbo">
+                              whisper-large-v3-turbo
+                            </option>
+                          </select>
+                        </div>
+                      )}
                       <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-slate-400">Whisper Model</label>
+                        <label className="text-[11px] font-semibold text-slate-400">
+                          Audio Language
+                        </label>
                         <select
-                          value={whisperModel}
-                          onChange={(e) => setWhisperModel(e.target.value)}
-                          className="w-full px-3 py-2 rounded-xl bg-[#131B2E] border border-white/15 text-xs text-white"
-                        >
-                          <option value="whisper-tiny">whisper-tiny (Fastest)</option>
-                          <option value="whisper-base">whisper-base (Balanced)</option>
-                          <option value="whisper-small">whisper-small (Recommended)</option>
-                        </select>
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-slate-400">Audio Language</label>
-                        <select
-                          value={audioLang}
-                          onChange={(e) => setAudioLang(e.target.value)}
+                          value={sttConfig.sourceLang}
+                          onChange={(e) => {
+                            setSttConfig((prev) => ({ ...prev, sourceLang: e.target.value }));
+                            updateSettings({ sourceLang: e.target.value });
+                          }}
                           className="w-full px-3 py-2 rounded-xl bg-[#131B2E] border border-white/15 text-xs text-white"
                         >
                           <option value="zh-CN">Chinese (Mandarin)</option>
@@ -878,47 +1529,82 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                       </div>
                     </div>
 
-                    <div className="rounded-xl bg-[#131B2E] border border-white/10 p-2.5 text-[11px] text-slate-300">
-                      Mobile Safe Mode សកម្ម៖ កាត់ជាកង់ 16s និងរក្សាទុកអត្ថបទស្វ័យប្រវត្តិរៀងរាល់វគ្គ។
-                    </div>
-
                     <div className="space-y-2 text-[11px]">
                       <div className="space-y-1">
                         <div className="flex justify-between text-slate-400">
-                          <span>Model: Cached locally after first run</span>
+                          <span>
+                            {sttConfig.engine === 'gemini'
+                              ? `API Key Pool: ${keySummary.ready}/${keySummary.total} ready`
+                              : 'Model: Cached in browser after first run'}
+                          </span>
                           <span className="font-mono text-white">{modelProgress}%</span>
                         </div>
                         <div className="w-full h-1.5 rounded-full bg-[#131B2E] overflow-hidden">
-                          <div className="h-full bg-emerald-500 rounded-full transition-all" style={{ width: `${modelProgress}%` }} />
+                          <div
+                            className="h-full bg-emerald-500 rounded-full transition-all"
+                            style={{ width: `${modelProgress}%` }}
+                          />
                         </div>
                       </div>
                       <div className="space-y-1">
                         <div className="flex justify-between text-slate-400">
-                          <span>Transcribe: {statusText}</span>
-                          <span className="font-mono text-white">{transcribeProgress}%</span>
+                          <span className="truncate pr-2">Transcribe: {statusText}</span>
+                          <span className="font-mono text-white shrink-0">
+                            {transcribeProgress}%
+                          </span>
                         </div>
                         <div className="w-full h-1.5 rounded-full bg-[#131B2E] overflow-hidden">
-                          <div className="h-full bg-blue-500 rounded-full transition-all" style={{ width: `${transcribeProgress}%` }} />
+                          <div
+                            className="h-full bg-blue-500 rounded-full transition-all"
+                            style={{ width: `${transcribeProgress}%` }}
+                          />
                         </div>
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleStartLiveSpeechTranscribe}
-                      className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold"
-                    >
-                      <Play className="w-3.5 h-3.5" />
-                      <span>
-                        {isListening ? 'Stop Live Transcribe' : 'Transcribe with Whisper Web'}
-                      </span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleStartTranscription()}
+                        className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold ${
+                          isTranscribing
+                            ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                            : sttConfig.engine === 'gemini'
+                              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                              : 'bg-blue-600 hover:bg-blue-500 text-white'
+                        }`}
+                      >
+                        {isTranscribing ? (
+                          <Square className="w-3.5 h-3.5" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {isTranscribing
+                            ? 'Stop Transcription'
+                            : sttConfig.engine === 'gemini'
+                              ? 'Transcribe & Translate (Gemini)'
+                              : 'Transcribe with Whisper Web'}
+                        </span>
+                      </button>
+
+                      {sttConfig.engine === 'gemini' && keySummary.total === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowSettingsDrawer(true)}
+                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1A243D] hover:bg-[#243254] border border-amber-500/35 text-amber-300 text-xs font-bold"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Add API Keys</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </>
               )}
             </div>
 
-            {/* Segments Table (Matches Screenshots 3 & 5) */}
+            {/* Segments Table (Add Line button REMOVED) */}
             <div className="rounded-2xl bg-[#131B2E] border border-white/10 overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse min-w-[680px]">
@@ -938,24 +1624,24 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                         <td colSpan={6} className="py-10 px-4 text-center text-slate-400">
                           <div className="space-y-3">
                             <div className="text-xs font-semibold text-slate-300">
-                              មិនទាន់មានឯកសារ Transcript ទេ — សូម Import វីដេអូ ឬ Import SRT ដើម្បីចាប់ផ្ដើម
+                              មិនទាន់មានឯកសារ Transcript ទេ — សូម Import វីដេអូ ហើយចុច Transcribe ឬ Import SRT
                             </div>
                             <div className="flex flex-wrap items-center justify-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => srtInputRef.current?.click()}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A243D] hover:bg-[#243254] border border-white/15 text-xs font-bold text-white"
+                                onClick={() => setShowTranscribeModal(true)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold"
                               >
-                                <Upload className="w-3.5 h-3.5" />
-                                <span>Import SRT / TXT</span>
+                                <Sparkles className="w-3.5 h-3.5" />
+                                <span>Start Transcribe</span>
                               </button>
                               <button
                                 type="button"
-                                onClick={handleAddSegment}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white"
+                                onClick={() => srtInputRef.current?.click()}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1A243D] hover:bg-[#243254] border border-white/15 text-xs font-bold text-white"
                               >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>+ Add Line</span>
+                                <Upload className="w-3.5 h-3.5" />
+                                <span>Import SRT / TXT</span>
                               </button>
                             </div>
                           </div>
@@ -1017,7 +1703,11 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                                   setSegments((prev) =>
                                     prev.map((x) =>
                                       x.id === seg.id
-                                        ? { ...x, khmer: e.target.value, dubbed: Boolean(e.target.value.trim()) }
+                                        ? {
+                                            ...x,
+                                            khmer: e.target.value,
+                                            dubbed: Boolean(e.target.value.trim()),
+                                          }
                                         : x
                                     )
                                   )
@@ -1053,7 +1743,11 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#131B2E] border border-white/10 font-mono text-[11px] text-slate-300 shrink-0"
                     >
                       Logs ({logs.length})
-                      {showLogs ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      {showLogs ? (
+                        <ChevronUp className="w-3 h-3" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -1071,6 +1765,61 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
           </div>
         )}
       </div>
+
+      {/* Drawers & Modals */}
+      <StudioProjectSettingsDrawer
+        open={showSettingsDrawer}
+        onClose={() => setShowSettingsDrawer(false)}
+        settings={settings}
+        onUpdateSettings={updateSettings}
+        onResetDefaults={() => {
+          setSettings(DEFAULT_SETTINGS);
+          addLog('Project settings reset to defaults.');
+        }}
+        onNewProject={() => {
+          handleClearAllWorkspace();
+          setShowSettingsDrawer(false);
+        }}
+        onOpenVoiceStudio={() => setShowVoiceModal(true)}
+        geminiKeys={geminiKeys}
+        onKeysChange={setGeminiKeys}
+        media={{
+          name: videoName,
+          sizeMb: videoSizeMb,
+          durationSec: duration,
+          width: videoWidth,
+          height: videoHeight,
+        }}
+        onReplaceVideo={() => {
+          setShowSettingsDrawer(false);
+          videoInputRef.current?.click();
+        }}
+        onDeleteVideo={handleDeleteVideoOnly}
+      />
+
+      <StudioVoiceModal
+        open={showVoiceModal}
+        onClose={() => setShowVoiceModal(false)}
+        provider={settings.ttsProvider}
+        geminiVoice={settings.geminiVoice}
+        voxPocketUrl={settings.voxPocketUrl}
+        onSave={(patch) => updateSettings(patch)}
+        onPreviewVoice={(v, p) => {
+          void playKhmerTts('សួស្តី! នេះជាការសាកល្បងសម្លេងភាសាខ្មែរ។', undefined, p, v);
+        }}
+      />
+
+      <StudioTranscribeModal
+        open={showTranscribeModal}
+        onClose={() => setShowTranscribeModal(false)}
+        config={sttConfig}
+        onChange={(patch) => setSttConfig((prev) => ({ ...prev, ...patch }))}
+        onConfirm={() => void handleStartTranscription(sttConfig)}
+        readyKeysCount={keySummary.ready}
+        totalKeysCount={keySummary.total}
+        onOpenApiKeys={() => setShowSettingsDrawer(true)}
+        hasVideo={Boolean(videoFile || videoUrl)}
+      />
     </div>
   );
 };

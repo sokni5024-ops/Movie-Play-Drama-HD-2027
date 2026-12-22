@@ -4,9 +4,9 @@ import {
   doc,
   enableNetwork,
   getDocFromServer,
+  getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   type Firestore,
 } from 'firebase/firestore';
 import appletConfig from '../../firebase-applet-config.json';
@@ -79,38 +79,25 @@ const app = initializeApp(firebaseConfig);
 
 function createResilientFirestore(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId;
-  const transportSettings = {
+  const settings = {
+    localCache: memoryLocalCache(),
     experimentalAutoDetectLongPolling: true,
     experimentalLongPollingOptions: { timeoutSeconds: 20 },
   };
   try {
-    const persistentSettings = {
-      ...transportSettings,
-      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-    };
-    return dbId
-      ? initializeFirestore(app, persistentSettings, dbId)
-      : initializeFirestore(app, persistentSettings);
+    // Use isolated per-tab memory cache so multi-tab / preview reloads never collide on IndexedDB Watch target IDs
+    return dbId ? initializeFirestore(app, settings, dbId) : initializeFirestore(app, settings);
   } catch {
-    // Fallback to memory cache if IndexedDB is blocked (e.g. private browsing / strict iframe)
-    return dbId
-      ? initializeFirestore(app, transportSettings, dbId)
-      : initializeFirestore(app, transportSettings);
+    return dbId ? getFirestore(app, dbId) : getFirestore(app);
   }
 }
 
 export const db = createResilientFirestore();
 if (typeof window !== 'undefined') {
-  const reconnectFirestore = () => {
+  window.addEventListener('online', () => {
     void enableNetwork(db).catch(() => {
       // Ignore transient network toggle errors
     });
-  };
-  window.addEventListener('online', reconnectFirestore);
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-      reconnectFirestore();
-    }
   });
 }
 export const auth = getAuth(app);

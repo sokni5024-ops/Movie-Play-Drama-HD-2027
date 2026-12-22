@@ -143,6 +143,11 @@ export async function fetchChannelSettings(cacheTtlMinutes = 20, forceFresh = fa
   }
 }
 
+function isTargetCollisionError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return msg.toLowerCase().includes('target id already exists');
+}
+
 export function subscribeChannelSettings(
   safeMode: boolean,
   cacheTtlMinutes: number,
@@ -169,6 +174,14 @@ export function subscribeChannelSettings(
       }
     },
     (error) => {
+      if (isTargetCollisionError(error)) {
+        void fetchChannelSettings(cacheTtlMinutes, true)
+          .then(onData)
+          .catch((fallbackErr) =>
+            onError?.(fallbackErr instanceof Error ? fallbackErr : new Error(String(fallbackErr)))
+          );
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.GET, path);
       } catch (wrapped) {
@@ -897,6 +910,23 @@ function subscribePublicCollection<T extends { id: string }>(
       onData(list);
     },
     (error) => {
+      if (isTargetCollisionError(error)) {
+        void getDocs(q)
+          .then((snap) => {
+            trackFirestoreOps({ reads: Math.max(1, snap.size) });
+            const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T);
+            writeCachedCollection(cacheKey, list);
+            onData(list);
+          })
+          .catch((fallbackErr) => {
+            try {
+              handleFirestoreError(fallbackErr, OperationType.LIST, collectionName);
+            } catch (wrapped) {
+              onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+            }
+          });
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, collectionName);
       } catch (wrapped) {
