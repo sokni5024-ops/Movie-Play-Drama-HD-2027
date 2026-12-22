@@ -614,6 +614,36 @@ export const StudioEditorProView: React.FC<StudioEditorProViewProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => {
+              videoRef.current?.pause();
+              bgmRef.current?.pause();
+              setIsPlaying(false);
+              if (bgmUrl) URL.revokeObjectURL(bgmUrl);
+              setBgmUrl('');
+              setBgmName('');
+              setLayers([]);
+              setSponsor(null);
+              setSelectedFilterId('');
+              setFilterIntensity(100);
+              setSelectedFrame(null);
+              setTrimStart(0);
+              setTrimEnd(duration);
+              setFlipH(false);
+              setZoomScale(100);
+              setPlaybackSpeed(1);
+              setOrigVolume(100);
+              setOrigMuted(false);
+              setBgmVolume(40);
+              setExportProgress(0);
+              setExportStatus('');
+            }}
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 border border-rose-500/35 text-xs font-bold text-rose-200"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Clear</span>
+          </button>
+          <button
+            type="button"
             onClick={() => videoInputRef.current?.click()}
             className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A243D] hover:bg-[#243254] border border-white/15 text-xs font-bold text-white"
           >

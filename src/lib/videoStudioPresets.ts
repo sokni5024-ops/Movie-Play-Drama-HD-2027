@@ -306,13 +306,7 @@ export const FRAME_PRESETS: FramePreset[] = [
   { id: 'fr_32', name: 'Champagne Double', styleType: 'Double', description: 'Refined warm cream double edge.', color: '#FEF3C7', secondaryColor: '#B45309', thicknessPct: 0.02 },
 ];
 
-export const DEFAULT_DEMO_SEGMENTS: SubtitleSegment[] = [
-  { id: 'seg_1', startSec: 0.6, endSec: 2.5, original: '我叫江夜，末世三年，', khmer: 'ខ្ញុំឈ្មោះចាំងយេ អស់រយៈពេលបីឆ្នាំនៃថ្ងៃចុងក្រោយ', dubbed: true },
-  { id: 'seg_2', startSec: 2.79, endSec: 4.59, original: '我被兄弟斩断手臂，', khmer: 'ខ្ញុំត្រូវបានមិត្តសម្លាញ់កាត់ដៃចោល', dubbed: true },
-  { id: 'seg_3', startSec: 4.79, endSec: 7.0, original: '被爱人推下海喂鲨鱼。', khmer: 'ត្រូវមនុស្សជាទីស្រលាញ់រុញទម្លាក់សមុទ្រឱ្យត្រីឆ្លាមស៊ី', dubbed: true },
-  { id: 'seg_4', startSec: 7.2, endSec: 8.59, original: '临死那一刻，', khmer: 'ដល់ពេលរៀបនឹងស្លាប់ទៅហើយ', dubbed: true },
-  { id: 'seg_5', startSec: 8.8, endSec: 10.59, original: '我觉醒了幽灵船。', khmer: 'ខ្ញុំក៏បានភ្ញាក់ដឹងខ្លួនជាមួយនាវាខ្មោច', dubbed: true },
-];
+export const DEFAULT_DEMO_SEGMENTS: SubtitleSegment[] = [];
 
 export function pad2(n: number): string {
   return String(Math.floor(Math.max(0, n))).padStart(2, '0');

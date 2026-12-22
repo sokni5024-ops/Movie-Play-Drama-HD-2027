@@ -409,6 +409,24 @@ export const StudioMergerView: React.FC = () => {
                   <ArrowUpDown className="w-4 h-4" />
                   <span>Sort by Name</span>
                 </button>
+                <button
+                  type="button"
+                  disabled={!queue.length && !history.length && logs.length === 0}
+                  onClick={() => {
+                    queue.forEach((item) => URL.revokeObjectURL(item.url));
+                    setQueue([]);
+                    setHistory([]);
+                    setProgress(0);
+                    setStatusLabel('Waiting to start');
+                    setLogs([]);
+                    if (fileInputRef.current) fileInputRef.current.value = '';
+                    if (folderInputRef.current) folderInputRef.current.value = '';
+                  }}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 border border-rose-500/35 text-rose-200 text-xs font-bold disabled:opacity-40"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Clear All</span>
+                </button>
                 <input
                   ref={fileInputRef}
                   type="file"

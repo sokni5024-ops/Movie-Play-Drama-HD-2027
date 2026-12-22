@@ -14,17 +14,18 @@ import {
   Mic,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   Search,
   Settings2,
   Sliders,
+  Trash2,
   Upload,
   Volume2,
   Waves,
   Zap,
 } from 'lucide-react';
 import {
-  DEFAULT_DEMO_SEGMENTS,
   formatShortClock,
   formatSrtTime,
   formatVttTime,
@@ -58,9 +59,10 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
   // Translator State
   const [previewLang, setPreviewLang] = useState<'original' | 'khmer'>('khmer');
   const [showSubtitleOnVideo, setShowSubtitleOnVideo] = useState(true);
-  const [segments, setSegments] = useState<SubtitleSegment[]>(DEFAULT_DEMO_SEGMENTS);
+  const [segments, setSegments] = useState<SubtitleSegment[]>([]);
   const [filterText, setFilterText] = useState('');
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [studioResetKey, setStudioResetKey] = useState(0);
 
   // Step 1 STT Panel
   const [showSttSettings, setShowSttSettings] = useState(true);
@@ -74,10 +76,7 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
   const [isListening, setIsListening] = useState(false);
   const [isDubbing, setIsDubbing] = useState(false);
   const [playingSegId, setPlayingSegId] = useState<string | null>(null);
-  const [logs, setLogs] = useState<string[]>([
-    'Video Translator Studio initialized (Free Translate + Real Khmer Voice TTS).',
-    'Tip: Import a video + SRT/VTT file, then click Translate & edge-tts to dub in Khmer.',
-  ]);
+  const [logs, setLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -96,6 +95,84 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
       if (videoUrl) URL.revokeObjectURL(videoUrl);
     };
   }, [videoUrl]);
+
+  const stopAllAudioAndVoice = () => {
+    if (videoRef.current) {
+      videoRef.current.pause();
+    }
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.pause();
+      ttsAudioRef.current.src = '';
+      ttsAudioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore stop errors if already stopped.
+      }
+      recognitionRef.current = null;
+    }
+    setIsPlaying(false);
+    setIsDubbing(false);
+    setIsListening(false);
+    setPlayingSegId(null);
+  };
+
+  const handleClearTranscriptOnly = () => {
+    stopAllAudioAndVoice();
+    setSegments([]);
+    setFilterText('');
+    setModelProgress(0);
+    setTranscribeProgress(0);
+    setShowExportMenu(false);
+    if (srtInputRef.current) srtInputRef.current.value = '';
+    setStatusText('Cleared transcript & voice');
+    addLog('Cleared all transcript rows and stopped voice playback.');
+  };
+
+  const handleClearAllWorkspace = () => {
+    stopAllAudioAndVoice();
+    if (videoUrl) URL.revokeObjectURL(videoUrl);
+    setVideoUrl('');
+    setVideoName('');
+    setVideoSizeMb(0);
+    setDuration(0);
+    setCurrentTime(0);
+    setSegments([]);
+    setFilterText('');
+    setModelProgress(0);
+    setTranscribeProgress(0);
+    setIsTranslating(false);
+    setShowExportMenu(false);
+    setShowLogs(false);
+    setLogs([]);
+    setStatusText('Ready');
+    if (videoInputRef.current) videoInputRef.current.value = '';
+    if (srtInputRef.current) srtInputRef.current.value = '';
+    setStudioResetKey((k) => k + 1);
+  };
+
+  const handleAddSegment = () => {
+    setSegments((prev) => {
+      const lastEnd = prev.length ? prev[prev.length - 1].endSec : 0;
+      const startSec = Number((lastEnd + 0.2).toFixed(2));
+      return [
+        ...prev,
+        {
+          id: `seg_${Date.now()}_${prev.length + 1}`,
+          startSec,
+          endSec: Number((startSec + 3).toFixed(2)),
+          original: '',
+          khmer: '',
+          dubbed: false,
+        },
+      ];
+    });
+  };
 
   const handleLoadVideoFile = (file?: File | null) => {
     if (!file) return;
@@ -417,14 +494,25 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => videoInputRef.current?.click()}
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shrink-0"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Import Video</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleClearAllWorkspace}
+              title="សម្អាតឯកសារ វីដេអូ Transcript និងសម្លេងទាំងអស់"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/70 hover:bg-rose-900 border border-rose-500/40 text-rose-200 text-xs font-bold shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear All</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => videoInputRef.current?.click()}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Import Video</span>
+            </button>
+          </div>
           <input
             ref={videoInputRef}
             type="file"
@@ -442,9 +530,10 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
         </div>
 
         {mode === 'merger' ? (
-          <StudioMergerView />
+          <StudioMergerView key={`merger_${studioResetKey}`} />
         ) : mode === 'editor' ? (
           <StudioEditorProView
+            key={`editor_${studioResetKey}`}
             sharedVideoUrl={videoUrl}
             sharedVideoName={videoName}
             onSelectVideo={(f) => handleLoadVideoFile(f)}
@@ -651,6 +740,23 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                   <Upload className="w-3.5 h-3.5" />
                   <span>Import SRT</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={handleAddSegment}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A243D] hover:bg-[#243254] border border-white/15 text-xs font-bold text-slate-200"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Line</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!segments.length && !isDubbing && !isListening}
+                  onClick={handleClearTranscriptOnly}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/70 hover:bg-rose-900 border border-rose-500/40 disabled:opacity-40 text-xs font-bold text-rose-200"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear Transcript</span>
+                </button>
                 <div className="relative">
                   <button
                     type="button"
@@ -827,94 +933,137 @@ export const BuiltInVideoTranslateView: React.FC<BuiltInVideoTranslateViewProps>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/5 text-xs">
-                    {visibleSegments.map((seg, idx) => {
-                      const active = activeSeg?.id === seg.id || playingSegId === seg.id;
-                      return (
-                        <tr
-                          key={seg.id}
-                          className={active ? 'bg-blue-500/10' : 'hover:bg-white/[0.02]'}
-                        >
-                          <td className="py-2.5 px-3 font-mono text-slate-400">{idx + 1}</td>
-                          <td className="py-2.5 px-2 font-mono text-slate-300">
-                            {formatShortClock(seg.startSec)}
-                          </td>
-                          <td className="py-2.5 px-2 font-mono text-slate-300">
-                            {formatShortClock(seg.endSec)}
-                          </td>
-                          <td className="py-2 px-3">
-                            <textarea
-                              rows={2}
-                              value={seg.original}
-                              onChange={(e) =>
-                                setSegments((prev) =>
-                                  prev.map((x) =>
-                                    x.id === seg.id ? { ...x, original: e.target.value } : x
+                    {visibleSegments.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-10 px-4 text-center text-slate-400">
+                          <div className="space-y-3">
+                            <div className="text-xs font-semibold text-slate-300">
+                              មិនទាន់មានឯកសារ Transcript ទេ — សូម Import វីដេអូ ឬ Import SRT ដើម្បីចាប់ផ្ដើម
+                            </div>
+                            <div className="flex flex-wrap items-center justify-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => srtInputRef.current?.click()}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A243D] hover:bg-[#243254] border border-white/15 text-xs font-bold text-white"
+                              >
+                                <Upload className="w-3.5 h-3.5" />
+                                <span>Import SRT / TXT</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleAddSegment}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>+ Add Line</span>
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleSegments.map((seg, idx) => {
+                        const active = activeSeg?.id === seg.id || playingSegId === seg.id;
+                        return (
+                          <tr
+                            key={seg.id}
+                            className={active ? 'bg-blue-500/10' : 'hover:bg-white/[0.02]'}
+                          >
+                            <td className="py-2.5 px-3 font-mono text-slate-400">{idx + 1}</td>
+                            <td className="py-2.5 px-2 font-mono text-slate-300">
+                              {formatShortClock(seg.startSec)}
+                            </td>
+                            <td className="py-2.5 px-2 font-mono text-slate-300">
+                              {formatShortClock(seg.endSec)}
+                            </td>
+                            <td className="py-2 px-3">
+                              <textarea
+                                rows={2}
+                                value={seg.original}
+                                onChange={(e) =>
+                                  setSegments((prev) =>
+                                    prev.map((x) =>
+                                      x.id === seg.id ? { ...x, original: e.target.value } : x
+                                    )
                                   )
-                                )
-                              }
-                              className="w-full bg-transparent text-slate-100 resize-none focus:outline-none focus:bg-[#0B111A] rounded px-1.5 py-1"
-                            />
-                          </td>
-                          <td className="py-2.5 px-2 text-center">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (videoRef.current) videoRef.current.currentTime = seg.startSec;
-                                setCurrentTime(seg.startSec);
-                                void playKhmerTts(seg.khmer || seg.original, seg.id);
-                              }}
-                              title="Seek & Play Khmer voice"
-                              className="w-8 h-8 rounded-lg bg-[#0B111A] border border-white/15 hover:border-amber-400 text-slate-200 inline-flex items-center justify-center"
-                            >
-                              {playingSegId === seg.id ? (
-                                <Volume2 className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
-                              ) : (
-                                <Play className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </td>
-                          <td className="py-2 px-3">
-                            <textarea
-                              rows={2}
-                              value={seg.khmer}
-                              onChange={(e) =>
-                                setSegments((prev) =>
-                                  prev.map((x) =>
-                                    x.id === seg.id
-                                      ? { ...x, khmer: e.target.value, dubbed: Boolean(e.target.value.trim()) }
-                                      : x
+                                }
+                                placeholder="អត្ថបទដើម..."
+                                className="w-full bg-transparent text-slate-100 resize-none focus:outline-none focus:bg-[#0B111A] rounded px-1.5 py-1"
+                              />
+                            </td>
+                            <td className="py-2.5 px-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (videoRef.current) videoRef.current.currentTime = seg.startSec;
+                                  setCurrentTime(seg.startSec);
+                                  void playKhmerTts(seg.khmer || seg.original, seg.id);
+                                }}
+                                title="Seek & Play Khmer voice"
+                                className="w-8 h-8 rounded-lg bg-[#0B111A] border border-white/15 hover:border-amber-400 text-slate-200 inline-flex items-center justify-center"
+                              >
+                                {playingSegId === seg.id ? (
+                                  <Volume2 className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </td>
+                            <td className="py-2 px-3">
+                              <textarea
+                                rows={2}
+                                value={seg.khmer}
+                                onChange={(e) =>
+                                  setSegments((prev) =>
+                                    prev.map((x) =>
+                                      x.id === seg.id
+                                        ? { ...x, khmer: e.target.value, dubbed: Boolean(e.target.value.trim()) }
+                                        : x
+                                    )
                                   )
-                                )
-                              }
-                              placeholder="បកប្រែជាខ្មែរ..."
-                              className="w-full bg-transparent text-amber-100 resize-none focus:outline-none focus:bg-[#0B111A] rounded px-1.5 py-1"
-                            />
-                          </td>
-                        </tr>
-                      );
-                    })}
+                                }
+                                placeholder="បកប្រែជាខ្មែរ..."
+                                className="w-full bg-transparent text-amber-100 resize-none focus:outline-none focus:bg-[#0B111A] rounded px-1.5 py-1"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
 
-              {/* Bottom Ready & Logs Bar */}
+              {/* Bottom Ready, Clear All & Logs Bar */}
               <div className="px-3.5 py-2.5 bg-[#0B111A] border-t border-white/10 space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-slate-300 font-semibold truncate">{statusText}</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowLogs((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#131B2E] border border-white/10 font-mono text-[11px] text-slate-300 shrink-0"
-                  >
-                    Logs ({logs.length})
-                    {showLogs ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleClearAllWorkspace}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-500/40 text-xs font-bold text-rose-200"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Clear ឯកសារទាំងអស់</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowLogs((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#131B2E] border border-white/10 font-mono text-[11px] text-slate-300 shrink-0"
+                    >
+                      Logs ({logs.length})
+                      {showLogs ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                    </button>
+                  </div>
                 </div>
                 {showLogs && (
                   <div className="rounded-xl bg-[#131B2E] border border-white/10 p-2.5 max-h-36 overflow-y-auto font-mono text-[10px] text-slate-300 space-y-1">
-                    {logs.map((l, i) => (
-                      <div key={i}>{l}</div>
-                    ))}
+                    {logs.length === 0 ? (
+                      <div className="text-slate-500">No logs yet.</div>
+                    ) : (
+                      logs.map((l, i) => <div key={i}>{l}</div>)
+                    )}
                   </div>
                 )}
               </div>
