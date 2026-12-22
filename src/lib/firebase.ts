@@ -79,9 +79,13 @@ const app = initializeApp(firebaseConfig);
 
 function createResilientFirestore(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId;
+  const transportSettings = {
+    experimentalAutoDetectLongPolling: true,
+    experimentalLongPollingOptions: { timeoutSeconds: 20 },
+  };
   try {
     const persistentSettings = {
-      experimentalAutoDetectLongPolling: true,
+      ...transportSettings,
       localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
     };
     return dbId
@@ -89,21 +93,24 @@ function createResilientFirestore(): Firestore {
       : initializeFirestore(app, persistentSettings);
   } catch {
     // Fallback to memory cache if IndexedDB is blocked (e.g. private browsing / strict iframe)
-    const fallbackSettings = {
-      experimentalAutoDetectLongPolling: true,
-    };
     return dbId
-      ? initializeFirestore(app, fallbackSettings, dbId)
-      : initializeFirestore(app, fallbackSettings);
+      ? initializeFirestore(app, transportSettings, dbId)
+      : initializeFirestore(app, transportSettings);
   }
 }
 
 export const db = createResilientFirestore();
 if (typeof window !== 'undefined') {
-  window.addEventListener('online', () => {
+  const reconnectFirestore = () => {
     void enableNetwork(db).catch(() => {
       // Ignore transient network toggle errors
     });
+  };
+  window.addEventListener('online', reconnectFirestore);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+      reconnectFirestore();
+    }
   });
 }
 export const auth = getAuth(app);
@@ -165,23 +172,45 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+async function probeConnectionOnce(): Promise<'ok' | 'offline' | 'error'> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return 'ok';
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes('the client is offline') || msg.includes('unavailable')) {
+      return 'offline';
+    }
+    // Permission denied or not-found proves Firestore backend is reachable and config is valid
+    return 'ok';
+  }
+}
+
 export async function testConnection(): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return false;
   }
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    if (msg.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-      return false;
-    }
-    // Permission denied or not-found proves Firestore server reachability
-    return !msg.includes('unavailable');
+  const first = await probeConnectionOnce();
+  if (first === 'ok') return true;
+
+  // Retry once after giving auto-detect long-polling a moment to finish its handshake
+  await new Promise((resolve) => setTimeout(resolve, 1800));
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
   }
+  await enableNetwork(db).catch(() => {});
+  const retry = await probeConnectionOnce();
+  if (retry === 'ok') return true;
+
+  console.error('Please check your Firebase configuration.');
+  return false;
 }
 
-void testConnection();
+if (typeof window !== 'undefined') {
+  window.setTimeout(() => {
+    void testConnection();
+  }, 600);
+} else {
+  void testConnection();
+}
 

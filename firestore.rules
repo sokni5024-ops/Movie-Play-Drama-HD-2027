@@ -318,40 +318,46 @@ service cloud.firestore {
     }
 
     function isOptionalVideoDownloaderConfig(data) {
-      return !('videoDownloaderConfig' in data) || (
-        data.videoDownloaderConfig is map
-        && data.videoDownloaderConfig.keys().hasAll([
+      return !('videoDownloaderConfig' in data) || isValidToolShieldConfig(data.videoDownloaderConfig);
+    }
+
+    function isOptionalVideoTranslateConfig(data) {
+      return !('videoTranslateConfig' in data) || isValidToolShieldConfig(data.videoTranslateConfig);
+    }
+
+    function isValidToolShieldConfig(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll([
           'enabled', 'isHidden', 'title', 'subtitle', 'buttonLabel',
           'accessMode', 'pinHash', 'hideUrlBar', 'stripAssistantParams',
           'blockContextMenu', 'blurOnInactive', 'showInHeader', 'showInSidebar',
           'privacyNotice'
         ])
-        && data.videoDownloaderConfig.keys().hasOnly([
+        && cfg.keys().hasOnly([
           'enabled', 'isHidden', 'title', 'subtitle', 'buttonLabel',
           'accessMode', 'pinHash', 'hideUrlBar', 'stripAssistantParams',
           'blockContextMenu', 'blurOnInactive', 'showInHeader', 'showInSidebar',
           'privacyNotice', 'dailyUserLimitEnabled', 'dailyMaxUsers',
           'vipBypassDailyLimit'
         ])
-        && data.videoDownloaderConfig.enabled is bool
-        && data.videoDownloaderConfig.isHidden is bool
-        && isValidString(data.videoDownloaderConfig.title, 1, 80)
-        && isValidString(data.videoDownloaderConfig.subtitle, 0, 160)
-        && isValidString(data.videoDownloaderConfig.buttonLabel, 1, 40)
-        && data.videoDownloaderConfig.accessMode in ['public', 'vip_only', 'pin_lock', 'admin_only']
-        && data.videoDownloaderConfig.pinHash is string
-        && (data.videoDownloaderConfig.pinHash == '' || data.videoDownloaderConfig.pinHash.matches('^[a-f0-9]{64}$'))
-        && data.videoDownloaderConfig.hideUrlBar is bool
-        && data.videoDownloaderConfig.stripAssistantParams is bool
-        && data.videoDownloaderConfig.blockContextMenu is bool
-        && data.videoDownloaderConfig.blurOnInactive is bool
-        && data.videoDownloaderConfig.showInHeader is bool
-        && data.videoDownloaderConfig.showInSidebar is bool
-        && isValidString(data.videoDownloaderConfig.privacyNotice, 0, 300)
-        && isOptionalBool(data.videoDownloaderConfig, 'dailyUserLimitEnabled')
-        && isOptionalNumber(data.videoDownloaderConfig, 'dailyMaxUsers', 1, 100000)
-        && isOptionalBool(data.videoDownloaderConfig, 'vipBypassDailyLimit')
-      );
+        && cfg.enabled is bool
+        && cfg.isHidden is bool
+        && isValidString(cfg.title, 1, 80)
+        && isValidString(cfg.subtitle, 0, 160)
+        && isValidString(cfg.buttonLabel, 1, 40)
+        && cfg.accessMode in ['public', 'vip_only', 'pin_lock', 'admin_only']
+        && cfg.pinHash is string
+        && (cfg.pinHash == '' || cfg.pinHash.matches('^[a-f0-9]{64}$'))
+        && cfg.hideUrlBar is bool
+        && cfg.stripAssistantParams is bool
+        && cfg.blockContextMenu is bool
+        && cfg.blurOnInactive is bool
+        && cfg.showInHeader is bool
+        && cfg.showInSidebar is bool
+        && isValidString(cfg.privacyNotice, 0, 300)
+        && isOptionalBool(cfg, 'dailyUserLimitEnabled')
+        && isOptionalNumber(cfg, 'dailyMaxUsers', 1, 100000)
+        && isOptionalBool(cfg, 'vipBypassDailyLimit');
     }
 
     function isValidDateKey(val) {
@@ -384,6 +390,17 @@ service cloud.firestore {
         );
     }
 
+    function isVideoTranslatePubliclyAccessible() {
+      let sPath = /databases/$(database)/documents/settings/channel;
+      return !exists(sPath)
+        || !('videoTranslateConfig' in get(sPath).data)
+        || (
+          get(sPath).data.videoTranslateConfig.enabled == true
+          && get(sPath).data.videoTranslateConfig.isHidden == false
+          && get(sPath).data.videoTranslateConfig.accessMode != 'admin_only'
+        );
+    }
+
     // ==================== VALIDATION BLUEPRINTS ====================
     function isValidChannelSettings(data) {
       return data.keys().hasAll([
@@ -412,7 +429,7 @@ service cloud.firestore {
           'antiFraudConfig', 'contentProtection', 'adRotationConfig',
           'communityEnabled', 'communityDailyLimit', 'communityReviewMinutes',
           'annualSubscriptionDiscount', 'annualCoinGiveaway',
-          'showDirectWatchButtons', 'videoDownloaderConfig', 'updatedAt'
+          'showDirectWatchButtons', 'videoDownloaderConfig', 'videoTranslateConfig', 'updatedAt'
         ])
         && isValidString(data.channelName, 1, 120)
         && isValidString(data.channelHandle, 1, 80)
@@ -471,6 +488,7 @@ service cloud.firestore {
         && isOptionalAnnualCoinGiveaway(data)
         && isOptionalBool(data, 'showDirectWatchButtons')
         && isOptionalVideoDownloaderConfig(data)
+        && isOptionalVideoTranslateConfig(data)
         && data.updatedAt is timestamp;
     }
 
@@ -1027,6 +1045,7 @@ service cloud.firestore {
         && (
           isAdmin()
           || (toolId == 'video_downloader' && isVideoDownloaderPubliclyAccessible())
+          || (toolId == 'video_translate' && isVideoTranslatePubliclyAccessible())
         );
       allow create: if isValidId(toolId)
         && isAdmin()
@@ -1064,6 +1083,44 @@ service cloud.firestore {
     }
 
     match /downloader_daily_visitors/{visitId} {
+      allow get: if isValidId(visitId);
+      allow list: if isAdmin();
+      allow create: if isValidId(visitId)
+        && incoming().keys().hasAll(['dateKey', 'deviceId', 'createdAt'])
+        && incoming().keys().hasOnly(['dateKey', 'deviceId', 'createdAt'])
+        && isValidDateKey(incoming().dateKey)
+        && isValidId(incoming().deviceId)
+        && visitId == incoming().dateKey + '_' + incoming().deviceId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(visitId) && isAdmin();
+    }
+
+    match /translate_daily_usage/{dateKey} {
+      allow get: if isValidDateKey(dateKey);
+      allow list: if isAdmin();
+      allow create: if isValidDateKey(dateKey)
+        && incoming().keys().hasAll(['dateKey', 'usedCount', 'updatedAt'])
+        && incoming().keys().hasOnly(['dateKey', 'usedCount', 'updatedAt'])
+        && incoming().dateKey == dateKey
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().usedCount is int && incoming().usedCount >= 0 && incoming().usedCount <= 100000)
+          || incoming().usedCount == 1
+        );
+      allow update: if isValidDateKey(dateKey)
+        && incoming().keys().hasAll(['dateKey', 'usedCount', 'updatedAt'])
+        && incoming().keys().hasOnly(['dateKey', 'usedCount', 'updatedAt'])
+        && incoming().dateKey == dateKey
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().usedCount is int && incoming().usedCount >= 0 && incoming().usedCount <= 100000)
+          || (incoming().usedCount == existing().usedCount + 1 && incoming().usedCount <= 100000)
+        );
+      allow delete: if isValidDateKey(dateKey) && isAdmin();
+    }
+
+    match /translate_daily_visitors/{visitId} {
       allow get: if isValidId(visitId);
       allow list: if isAdmin();
       allow create: if isValidId(visitId)

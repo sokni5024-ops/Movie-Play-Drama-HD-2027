@@ -442,6 +442,7 @@ export interface ChannelSettings {
   annualSubscriptionDiscount?: AnnualSubscriptionDiscountConfig;
   annualCoinGiveaway?: AnnualCoinGiveawayConfig;
   videoDownloaderConfig?: VideoDownloaderConfig;
+  videoTranslateConfig?: VideoDownloaderConfig;
   showDirectWatchButtons?: boolean;
   updatedAt?: Timestamp | number | string;
 }

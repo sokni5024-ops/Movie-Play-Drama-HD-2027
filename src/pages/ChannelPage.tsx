@@ -20,6 +20,7 @@ import {
   HelpCircle,
   History,
   KeyRound,
+  Languages,
   Lock,
   Moon,
   PartyPopper,
@@ -100,6 +101,7 @@ import {
   incrementSponsorClicks,
   lookupVipPassByCode,
   quickToggleVideoDownloaderLock,
+  quickToggleVideoTranslateLock,
   readCachedWallet,
   reportSecurityViolation,
   subscribeAds,
@@ -120,6 +122,7 @@ import {
 import { sanitizeExternalUrl, sanitizeImageSrc } from '../lib/imageUtils';
 import { getTodayDateKey, isEffectiveSafeMode } from '../lib/quotaGuard';
 import { normalizeVideoDownloaderConfig } from '../lib/videoDownloaderConfig';
+import { normalizeVideoTranslateConfig } from '../lib/videoTranslateConfig';
 import {
   DEFAULT_CHANNEL_SETTINGS,
   DEFAULT_CONTENT_PROTECTION,
@@ -147,6 +150,7 @@ import { SmartImage } from '../components/SmartImage';
 import { SocialInviteShareBar } from '../components/SocialInviteShareBar';
 import { UsageNotesModal } from '../components/UsageNotesModal';
 import { VideoDownloaderModal } from '../components/VideoDownloaderModal';
+import { VideoTranslateModal } from '../components/VideoTranslateModal';
 import { VipModal } from '../components/VipModal';
 import type {
   AdItem,
@@ -243,6 +247,8 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const [notesQuickOpen, setNotesQuickOpen] = useState(false);
   const [downloaderModalOpen, setDownloaderModalOpen] = useState(false);
   const [togglingDownloaderLock, setTogglingDownloaderLock] = useState(false);
+  const [translateModalOpen, setTranslateModalOpen] = useState(false);
+  const [togglingTranslateLock, setTogglingTranslateLock] = useState(false);
   const [preLinkTarget, setPreLinkTarget] = useState<WatchTarget | null>(null);
   const [protectedPlayerState, setProtectedPlayerState] = useState<{
     target: WatchTarget;
@@ -297,6 +303,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const downloaderCfg = useMemo(
     () => normalizeVideoDownloaderConfig(settings.videoDownloaderConfig),
     [settings.videoDownloaderConfig]
+  );
+  const translateCfg = useMemo(
+    () => normalizeVideoTranslateConfig(settings.videoTranslateConfig),
+    [settings.videoTranslateConfig]
   );
   const rewardCoins = Math.max(0, Number(settings.referralRewardCoins ?? 10) || 0);
   const referralEnabled = settings.referralEnabled !== false;
@@ -1317,6 +1327,25 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 </button>
               )}
 
+            {translateCfg.enabled &&
+              translateCfg.showInHeader &&
+              ((!translateCfg.isHidden && translateCfg.accessMode !== 'admin_only') ||
+                Boolean(adminUser)) && (
+                <button
+                  type="button"
+                  onClick={() => setTranslateModalOpen(true)}
+                  aria-label={translateCfg.title}
+                  title={translateCfg.title}
+                  className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Languages className="w-4 h-4 shrink-0" />
+                  <span>{translateCfg.buttonLabel}</span>
+                  {(translateCfg.accessMode !== 'public' || translateCfg.isHidden) && (
+                    <Lock className="w-3 h-3 shrink-0 opacity-80" />
+                  )}
+                </button>
+              )}
+
             <button
               type="button"
               onClick={() => setNotesModalOpen(true)}
@@ -1629,6 +1658,51 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   className="w-full min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
+                  <span>បើកប្រើលើវេបសាយ</span>
+                </button>
+              </div>
+            )}
+
+          {/* Protected NTB Video Translate Quick Card */}
+          {translateCfg.enabled &&
+            translateCfg.showInSidebar &&
+            ((!translateCfg.isHidden && translateCfg.accessMode !== 'admin_only') ||
+              Boolean(adminUser)) && (
+              <div className="rounded-2xl border border-violet-500/35 bg-white dark:bg-[#17212B] p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
+                      <Languages className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {translateCfg.title}
+                      </div>
+                      <div className="inline-flex items-center gap-1 text-[10px] font-semibold text-violet-600 dark:text-violet-400">
+                        <ShieldCheck className="w-3 h-3 shrink-0" />
+                        <span>Privacy Shield</span>
+                      </div>
+                    </div>
+                  </div>
+                  {(translateCfg.accessMode !== 'public' || translateCfg.isHidden) && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold shrink-0">
+                      <Lock className="w-2.5 h-2.5" />
+                      {translateCfg.isHidden
+                        ? 'Hidden'
+                        : translateCfg.accessMode === 'vip_only'
+                        ? 'VIP'
+                        : translateCfg.accessMode === 'pin_lock'
+                        ? 'PIN'
+                        : 'Admin'}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTranslateModalOpen(true)}
+                  className="w-full min-h-[38px] rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Languages className="w-3.5 h-3.5" />
                   <span>បើកប្រើលើវេបសាយ</span>
                 </button>
               </div>
@@ -2427,6 +2501,63 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                     </div>
                   )}
 
+                {translateCfg.enabled &&
+                  ((!translateCfg.isHidden && translateCfg.accessMode !== 'admin_only') ||
+                    Boolean(adminUser)) && (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setTranslateModalOpen(true)}
+                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 hover:bg-violet-500/25 text-violet-700 dark:text-violet-300 text-xs font-bold whitespace-nowrap transition-colors"
+                      >
+                        <Languages className="w-3.5 h-3.5 shrink-0" />
+                        <span>{translateCfg.buttonLabel}</span>
+                        {translateCfg.isHidden || translateCfg.accessMode === 'admin_only' ? (
+                          <Lock className="w-3 h-3 text-amber-500 shrink-0" />
+                        ) : null}
+                      </button>
+
+                      {Boolean(adminUser) && (
+                        <button
+                          type="button"
+                          disabled={togglingTranslateLock}
+                          onClick={() => {
+                            const unlocked =
+                              translateCfg.enabled &&
+                              !translateCfg.isHidden &&
+                              translateCfg.accessMode !== 'admin_only';
+                            setTogglingTranslateLock(true);
+                            void quickToggleVideoTranslateLock(settings, !unlocked).finally(() =>
+                              setTogglingTranslateLock(false)
+                            );
+                          }}
+                          title="ចុចបិទ/បើកសោរ NTB Video Translate ឱ្យ User ប្រើ"
+                          className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border whitespace-nowrap transition-colors disabled:opacity-50 ${
+                            translateCfg.enabled &&
+                            !translateCfg.isHidden &&
+                            translateCfg.accessMode !== 'admin_only'
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                              : 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {translateCfg.enabled &&
+                          !translateCfg.isHidden &&
+                          translateCfg.accessMode !== 'admin_only' ? (
+                            <>
+                              <Unlock className="w-3 h-3" />
+                              <span>បើកឱ្យ User</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3 h-3" />
+                              <span>ដោះសោរ</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                 {effectiveSafeMode && (
                   <div className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
@@ -2990,6 +3121,17 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
       <VideoDownloaderModal
         isOpen={downloaderModalOpen}
         onClose={() => setDownloaderModalOpen(false)}
+        settings={settings}
+        isVip={isVip}
+        isAdmin={Boolean(adminUser)}
+        deviceId={deviceId}
+        onOpenVip={() => setVipModalOpen(true)}
+      />
+
+      {/* Protected NTB Video Translate Modal */}
+      <VideoTranslateModal
+        isOpen={translateModalOpen}
+        onClose={() => setTranslateModalOpen(false)}
         settings={settings}
         isVip={isVip}
         isAdmin={Boolean(adminUser)}

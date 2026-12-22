@@ -64,6 +64,7 @@ import {
   normalizeVideoDownloaderConfig,
   sanitizeDownloaderTargetUrl,
 } from './videoDownloaderConfig';
+import { normalizeVideoTranslateConfig } from './videoTranslateConfig';
 import type {
   AdItem,
   AnnouncementItem,
@@ -447,6 +448,13 @@ export async function saveChannelSettings(settings: ChannelSettings): Promise<vo
             ),
           }
         : {}),
+      ...(settings.videoTranslateConfig
+        ? {
+            videoTranslateConfig: normalizeVideoTranslateConfig(
+              settings.videoTranslateConfig
+            ),
+          }
+        : {}),
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'settings', 'channel'), payload);
@@ -654,6 +662,193 @@ export async function admitDownloaderDailyVisitor(params: {
       return { allowed: true, usedCount: 0, limit, alreadyAdmittedToday: false };
     }
     handleFirestoreError(error, OperationType.WRITE, `downloader_daily_usage/${dateKey}`);
+    return { allowed: false, usedCount: limit, limit, alreadyAdmittedToday: false };
+  }
+}
+
+export async function fetchVideoTranslateTarget(): Promise<VideoDownloaderPrivateTarget | null> {
+  const path = 'private_tools/video_translate';
+  try {
+    const snap = await getDoc(doc(db, 'private_tools', 'video_translate'));
+    trackFirestoreOps({ reads: 1 });
+    if (!snap.exists()) return null;
+    const data = snap.data() as Partial<VideoDownloaderPrivateTarget>;
+    const targetUrl = sanitizeDownloaderTargetUrl(data.targetUrl || '');
+    const backupUrl = sanitizeDownloaderTargetUrl(data.backupUrl || '');
+    if (!targetUrl && !backupUrl) return null;
+    return {
+      targetUrl,
+      backupUrl,
+      updatedAt: data.updatedAt,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+    return null;
+  }
+}
+
+export async function saveVideoTranslateTargetAdmin(params: {
+  targetUrl: string;
+  backupUrl?: string;
+}): Promise<void> {
+  const cleanTarget = sanitizeDownloaderTargetUrl(params.targetUrl);
+  const cleanBackup = sanitizeDownloaderTargetUrl(params.backupUrl || '');
+  if (!cleanTarget) {
+    throw new Error('សូមបញ្ចូលតំណ HTTPS ត្រឹមត្រូវ (ឧ. https://...)។');
+  }
+  const path = 'private_tools/video_translate';
+  try {
+    await setDoc(doc(db, 'private_tools', 'video_translate'), {
+      targetUrl: cleanTarget,
+      backupUrl: cleanBackup,
+      updatedAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function quickToggleVideoTranslateLock(
+  settings: ChannelSettings,
+  unlockForUsers: boolean
+): Promise<void> {
+  const current = normalizeVideoTranslateConfig(settings.videoTranslateConfig);
+  const next = normalizeVideoTranslateConfig({
+    ...current,
+    enabled: unlockForUsers ? true : current.enabled,
+    isHidden: unlockForUsers ? false : true,
+    accessMode: unlockForUsers
+      ? current.accessMode === 'admin_only'
+        ? 'public'
+        : current.accessMode
+      : 'admin_only',
+  });
+  await saveChannelSettings({
+    ...settings,
+    videoTranslateConfig: next,
+  });
+}
+
+export function subscribeTranslateDailyUsage(
+  dateKey: string,
+  onData: (usage: VideoDownloaderDailyUsage) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const ref = doc(db, 'translate_daily_usage', dateKey);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      trackFirestoreOps({ reads: 1 });
+      if (!snap.exists()) {
+        onData({ dateKey, usedCount: 0 });
+        return;
+      }
+      const d = snap.data() as Partial<VideoDownloaderDailyUsage>;
+      onData({
+        dateKey,
+        usedCount: typeof d.usedCount === 'number' && d.usedCount >= 0 ? Math.floor(d.usedCount) : 0,
+        updatedAt: d.updatedAt,
+      });
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
+}
+
+export async function resetTranslateDailyUsageAdmin(dateKey: string): Promise<void> {
+  const path = `translate_daily_usage/${dateKey}`;
+  try {
+    await setDoc(doc(db, 'translate_daily_usage', dateKey), {
+      dateKey,
+      usedCount: 0,
+      updatedAt: serverTimestamp(),
+    });
+    trackFirestoreOps({ writes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function admitTranslateDailyVisitor(params: {
+  deviceId: string;
+  dailyMaxUsers: number;
+  limitEnabled: boolean;
+}): Promise<DownloaderAdmissionResult> {
+  const dateKey = getTodayDateKey();
+  const safeDeviceId = getSafeVisitorDeviceId(params.deviceId);
+  const limit = Math.max(1, Math.min(100000, Math.round(params.dailyMaxUsers || 100)));
+  const localSlotKey = `ntb_vt_slot_${dateKey}_${safeDeviceId}`;
+  const usageRef = doc(db, 'translate_daily_usage', dateKey);
+  const visitId = `${dateKey}_${safeDeviceId}`;
+  const visitRef = doc(db, 'translate_daily_visitors', visitId);
+
+  if (typeof window !== 'undefined' && window.localStorage.getItem(localSlotKey) === '1') {
+    try {
+      const snap = await getDoc(usageRef);
+      trackFirestoreOps({ reads: 1 });
+      const used = snap.exists() ? Math.floor(Number(snap.data()?.usedCount || 0)) : 1;
+      return { allowed: true, usedCount: used, limit, alreadyAdmittedToday: true };
+    } catch {
+      return { allowed: true, usedCount: 1, limit, alreadyAdmittedToday: true };
+    }
+  }
+
+  try {
+    const result = await runTransaction(db, async (tx) => {
+      const [visitSnap, usageSnap] = await Promise.all([tx.get(visitRef), tx.get(usageRef)]);
+      const currentUsed = usageSnap.exists()
+        ? Math.max(0, Math.floor(Number(usageSnap.data()?.usedCount || 0)))
+        : 0;
+
+      if (visitSnap.exists()) {
+        return {
+          allowed: true,
+          usedCount: currentUsed,
+          limit,
+          alreadyAdmittedToday: true,
+        };
+      }
+
+      if (params.limitEnabled && currentUsed >= limit) {
+        return {
+          allowed: false,
+          usedCount: currentUsed,
+          limit,
+          alreadyAdmittedToday: false,
+        };
+      }
+
+      tx.set(visitRef, {
+        dateKey,
+        deviceId: safeDeviceId,
+        createdAt: serverTimestamp(),
+      });
+      tx.set(usageRef, {
+        dateKey,
+        usedCount: currentUsed + 1,
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        allowed: true,
+        usedCount: currentUsed + 1,
+        limit,
+        alreadyAdmittedToday: false,
+      };
+    });
+
+    trackFirestoreOps({ reads: 2, writes: result.alreadyAdmittedToday ? 0 : result.allowed ? 2 : 0 });
+    if (result.allowed && typeof window !== 'undefined') {
+      window.localStorage.setItem(localSlotKey, '1');
+    }
+    return result;
+  } catch (error) {
+    if (!params.limitEnabled) {
+      return { allowed: true, usedCount: 0, limit, alreadyAdmittedToday: false };
+    }
+    handleFirestoreError(error, OperationType.WRITE, `translate_daily_usage/${dateKey}`);
     return { allowed: false, usedCount: limit, limit, alreadyAdmittedToday: false };
   }
 }

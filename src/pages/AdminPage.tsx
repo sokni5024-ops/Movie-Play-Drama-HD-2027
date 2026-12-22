@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Film,
   Flame,
+  Languages,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -67,6 +68,7 @@ import { AdminMonetizationTab } from '../components/admin/AdminMonetizationTab';
 import { AdminMoviesTab } from '../components/admin/AdminMoviesTab';
 import { AdminNotificationsTab } from '../components/admin/AdminNotificationsTab';
 import { AdminVideoDownloaderTab } from '../components/admin/AdminVideoDownloaderTab';
+import { AdminVideoTranslateTab } from '../components/admin/AdminVideoTranslateTab';
 import { AdminVipTab } from '../components/admin/AdminVipTab';
 import { evaluateCoinDiscountEvent } from '../lib/coinDiscountEngine';
 import type {
@@ -100,6 +102,7 @@ type AdminTab =
   | 'annual_events'
   | 'antifraud'
   | 'downloader'
+  | 'translate'
   | 'notifications'
   | 'backup';
 
@@ -460,6 +463,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
       icon: <Download className="w-4 h-4" />,
     },
     {
+      id: 'translate',
+      label: 'Video Translate (NTB)',
+      icon: <Languages className="w-4 h-4" />,
+    },
+    {
       id: 'notifications',
       label: 'Notifications',
       icon: <Bell className="w-4 h-4" />,
@@ -756,6 +764,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
 
         {activeTab === 'downloader' && (
           <AdminVideoDownloaderTab
+            settings={settings}
+            onNotify={handleAdminNotify}
+          />
+        )}
+
+        {activeTab === 'translate' && (
+          <AdminVideoTranslateTab
             settings={settings}
             onNotify={handleAdminNotify}
           />

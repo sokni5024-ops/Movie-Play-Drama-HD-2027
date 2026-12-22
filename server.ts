@@ -7,6 +7,7 @@ import {
   isAllowedDownloaderMediaHost,
   resolveDouyinOrTikTokUrl,
 } from './src/server/downloaderCore.ts';
+import { fetchFreeTtsAudio, translateTextLines } from './src/server/translateCore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1345,6 +1346,51 @@ async function startServer() {
       if (!res.headersSent) res.status(502).send('Download stream failed.');
     } finally {
       clearTimeout(timer);
+    }
+  });
+
+  // Free translation proxy (MyMemory + Google GTX fallback) — zero API keys
+  app.post('/api/translate/text', express.json({ limit: '64kb' }), async (req, res) => {
+    const lines = Array.isArray(req.body?.lines)
+      ? req.body.lines.map((x: unknown) => (typeof x === 'string' ? x : '')).slice(0, 25)
+      : [];
+    if (!lines.length) {
+      res.status(400).json({ ok: false, error: 'No lines provided.' });
+      return;
+    }
+    try {
+      const result = await translateTextLines(
+        lines,
+        typeof req.body?.sourceLang === 'string' ? req.body.sourceLang : 'auto',
+        typeof req.body?.targetLang === 'string' ? req.body.targetLang : 'km'
+      );
+      res.status(200).json({ ok: true, ...result });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Translation failed.',
+      });
+    }
+  });
+
+  // Free Khmer / multi-language TTS audio proxy (edge-tts style voice playback)
+  app.get('/api/translate/tts', async (req, res) => {
+    const text = typeof req.query.text === 'string' ? req.query.text.trim() : '';
+    const lang = typeof req.query.lang === 'string' ? req.query.lang.trim() : 'km';
+    if (!text) {
+      res.status(400).json({ ok: false, error: 'Missing text parameter.' });
+      return;
+    }
+    try {
+      const audio = await fetchFreeTtsAudio(text, lang);
+      res.setHeader('Content-Type', audio.contentType.startsWith('audio/') ? audio.contentType : 'audio/mpeg');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(audio.buffer);
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'TTS audio failed.',
+      });
     }
   });
 

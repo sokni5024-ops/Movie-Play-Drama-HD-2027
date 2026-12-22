@@ -62,6 +62,7 @@
         "annualCoinGiveaway": { "type": "object" },
         "showDirectWatchButtons": { "type": "boolean" },
         "videoDownloaderConfig": { "type": "object" },
+        "videoTranslateConfig": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -757,6 +758,14 @@
     "/downloader_daily_visitors/{visitId}": {
       "schema": { "$ref": "#/entities/VideoDownloaderVisitor" },
       "description": "Unique daily device admission records ({dateKey}_{deviceId})."
+    },
+    "/translate_daily_usage/{dateKey}": {
+      "schema": { "$ref": "#/entities/VideoDownloaderDailyUsage" },
+      "description": "Daily unique user count for NTB Video Translate access limiting."
+    },
+    "/translate_daily_visitors/{visitId}": {
+      "schema": { "$ref": "#/entities/VideoDownloaderVisitor" },
+      "description": "Unique daily device admission records ({dateKey}_{deviceId}) for NTB Video Translate."
     }
   }
 }

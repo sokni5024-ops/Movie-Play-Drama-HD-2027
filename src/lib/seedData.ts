@@ -518,6 +518,23 @@ export const DEFAULT_CHANNEL_SETTINGS: ChannelSettings = {
     privacyNotice:
       'តំណប្រភព និងទិន្នន័យឯកជនភាពត្រូវបានការពារ និងលាក់បាំងដោយប្រព័ន្ធ Privacy Shield។',
   },
+  videoTranslateConfig: {
+    enabled: true,
+    isHidden: false,
+    title: 'NTB Video Translate',
+    subtitle: 'ឧបករណ៍បកប្រែ និងរៀបចំ Subtitle វីដេអូ · Protected Tool',
+    buttonLabel: 'Translate',
+    accessMode: 'public',
+    pinHash: '',
+    hideUrlBar: true,
+    stripAssistantParams: true,
+    blockContextMenu: true,
+    blurOnInactive: true,
+    showInHeader: true,
+    showInSidebar: true,
+    privacyNotice:
+      'តំណប្រភព និងទិន្នន័យឯកជនភាពត្រូវបានការពារ និងលាក់បាំងដោយប្រព័ន្ធ Privacy Shield។',
+  },
 };
 
 export const STARTER_MOVIES: Array<Omit<Movie, 'createdAt' | 'updatedAt'>> = [
