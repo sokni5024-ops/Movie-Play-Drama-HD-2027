@@ -16,6 +16,15 @@
   }
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 /* Intentional CSS animations strictly for configurable Ad creatives */
 @keyframes ad-subtle-pulse {
   0%, 100% {

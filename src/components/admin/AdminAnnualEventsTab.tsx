@@ -200,14 +200,11 @@ export const AdminAnnualEventsTab: React.FC<AdminAnnualEventsTabProps> = ({
               <div className="text-[11px] text-slate-500">តម្លៃ Monthly VIP ពេល Event</div>
               <div className="mt-0.5 flex items-baseline gap-2">
                 <span className="text-base font-mono font-black text-emerald-600 dark:text-emerald-400">
-                  {Math.max(
-                    0.01,
-                    Math.round(settings.monthlyVipPrice * (1 - evalSub.discountPercent / 100) * 100) / 100
-                  )}{' '}
+                  {evalSub.salePrice}{' '}
                   {settings.monthlyVipCurrency || 'USD'}
                 </span>
                 <span className="text-xs font-mono line-through text-slate-400">
-                  {settings.monthlyVipPrice} {settings.monthlyVipCurrency || 'USD'}
+                  {evalSub.originalPrice} {settings.monthlyVipCurrency || 'USD'}
                 </span>
                 <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
                   -{evalSub.discountPercent}%
@@ -285,44 +282,76 @@ export const AdminAnnualEventsTab: React.FC<AdminAnnualEventsTabProps> = ({
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
             {subConfig.discountMode === 'custom_percent' ? (
-              <label className="space-y-1 col-span-2">
-                <span className="font-semibold text-slate-700 dark:text-slate-300">បញ្ចុះតម្លៃ (%)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={90}
-                  value={subConfig.customPercent}
-                  onChange={(e) =>
-                    setSubConfig({ ...subConfig, customPercent: Math.max(1, Math.min(90, Number(e.target.value) || 1)) })
-                  }
-                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] px-3 py-2 font-mono font-bold"
-                />
-              </label>
+              <div className="space-y-1.5 col-span-2">
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                    បញ្ចុះតម្លៃ (% · អតិបរមា 30%)
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={subConfig.customPercent}
+                    onChange={(e) =>
+                      setSubConfig({
+                        ...subConfig,
+                        customPercent: Math.max(1, Math.min(30, Number(e.target.value) || 1)),
+                      })
+                    }
+                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] px-3 py-2 font-mono font-bold"
+                  />
+                </label>
+                <div className="flex flex-wrap gap-1">
+                  {[5, 10, 15, 20, 25, 30].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => setSubConfig({ ...subConfig, customPercent: pct })}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border ${
+                        subConfig.customPercent === pct
+                          ? 'bg-amber-500 text-slate-950 border-amber-500'
+                          : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      -{pct}%
+                    </button>
+                  ))}
+                </div>
+              </div>
             ) : (
               <>
                 <label className="space-y-1">
-                  <span className="font-semibold text-slate-700 dark:text-slate-300">Min %</span>
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">Min % (5–30)</span>
                   <input
                     type="number"
                     min={5}
-                    max={80}
+                    max={30}
                     value={subConfig.randomMinPercent}
-                    onChange={(e) =>
-                      setSubConfig({ ...subConfig, randomMinPercent: Math.max(5, Math.min(80, Number(e.target.value) || 5)) })
-                    }
+                    onChange={(e) => {
+                      const nextMin = Math.max(5, Math.min(30, Number(e.target.value) || 5));
+                      setSubConfig({
+                        ...subConfig,
+                        randomMinPercent: nextMin,
+                        randomMaxPercent: Math.max(nextMin, Math.min(30, subConfig.randomMaxPercent)),
+                      });
+                    }}
                     className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] px-3 py-2 font-mono"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="font-semibold text-slate-700 dark:text-slate-300">Max %</span>
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">Max % (ដល់ 30%)</span>
                   <input
                     type="number"
                     min={5}
-                    max={90}
+                    max={30}
                     value={subConfig.randomMaxPercent}
-                    onChange={(e) =>
-                      setSubConfig({ ...subConfig, randomMaxPercent: Math.max(5, Math.min(90, Number(e.target.value) || 5)) })
-                    }
+                    onChange={(e) => {
+                      const nextMax = Math.max(
+                        subConfig.randomMinPercent,
+                        Math.min(30, Number(e.target.value) || 30)
+                      );
+                      setSubConfig({ ...subConfig, randomMaxPercent: nextMax });
+                    }}
                     className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] px-3 py-2 font-mono"
                   />
                 </label>

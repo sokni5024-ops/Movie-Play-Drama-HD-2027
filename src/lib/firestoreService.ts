@@ -71,6 +71,7 @@ import type {
   AnnualCoinGiveawayConfig,
   AnnualGiveawayRound,
   AnnualGiveawayWinnerEntry,
+  AntiFraudConfig,
   BackupSnapshot,
   ChannelSettings,
   CoinTopUpPackage,
@@ -2560,6 +2561,173 @@ export async function deleteFraudAlertAdmin(alertId: string): Promise<void> {
     trackFirestoreOps({ deletes: 1 });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function autoProcessOpenFraudAlertsAdmin(params: {
+  alerts: FraudAlertItem[];
+  config?: Partial<AntiFraudConfig> | null;
+  maxBatchAlerts?: number;
+}): Promise<{
+  processedCount: number;
+  warnedWallets: number;
+  restrictedWallets: number;
+}> {
+  const cfg: AntiFraudConfig = {
+    ...DEFAULT_ANTI_FRAUD_CONFIG,
+    ...(params.config || {}),
+  };
+  const maxWarningsBeforeBlock = Math.max(1, Math.min(20, Math.floor(Number(cfg.maxWarningsBeforeBlock) || 2)));
+  const autoFreezeThreshold = Math.max(4, maxWarningsBeforeBlock * 2);
+  const limitCount = Math.max(1, Math.min(180, Math.floor(params.maxBatchAlerts || 120)));
+
+  const targetAlerts = params.alerts.filter((a) => a.status === 'open').slice(0, limitCount);
+  if (targetAlerts.length === 0) {
+    return { processedCount: 0, warnedWallets: 0, restrictedWallets: 0 };
+  }
+
+  // Group alerts by normalized target wallet code so each unique wallet is read & written at most ONCE
+  const hitsByWallet = new Map<string, FraudAlertItem[]>();
+  for (const alert of targetAlerts) {
+    const rawCode = alert.referrerWalletCode || alert.suspectWalletCode || '';
+    const code = normalizeWalletCode(rawCode);
+    if (!code) continue;
+    const list = hitsByWallet.get(code) || [];
+    list.push(alert);
+    hitsByWallet.set(code, list);
+  }
+
+  const uniqueWalletCodes = Array.from(hitsByWallet.keys());
+  const walletSnapshots = new Map<string, Omit<UserWallet, 'id'>>();
+
+  try {
+    if (uniqueWalletCodes.length > 0) {
+      const snaps = await Promise.all(
+        uniqueWalletCodes.map((code) => getDoc(doc(db, 'wallets', code)))
+      );
+      trackFirestoreOps({ reads: snaps.length });
+      snaps.forEach((snap, idx) => {
+        if (snap.exists()) {
+          walletSnapshots.set(uniqueWalletCodes[idx], snap.data() as Omit<UserWallet, 'id'>);
+        }
+      });
+    }
+
+    const batch = writeBatch(db);
+    let writeOps = 0;
+    let warnedWallets = 0;
+    let restrictedWallets = 0;
+    const walletOutcomeMap = new Map<
+      string,
+      { status: FraudAlertStatus; action: string; warningMessage: string }
+    >();
+
+    for (const code of uniqueWalletCodes) {
+      const existing = walletSnapshots.get(code);
+      const alertsForWallet = hitsByWallet.get(code) || [];
+      const latestAlert = alertsForWallet[0];
+      const warnMsg = (
+        latestAlert?.warningMessage ||
+        cfg.defaultWarningMessage ||
+        DEFAULT_ANTI_FRAUD_CONFIG.defaultWarningMessage
+      )
+        .trim()
+        .slice(0, 500);
+
+      if (!existing) {
+        walletOutcomeMap.set(code, {
+          status: 'warned',
+          action: 'auto_warn',
+          warningMessage: warnMsg,
+        });
+        continue;
+      }
+
+      const nextWarningCount = Math.min(1000, (existing.warningCount || 0) + alertsForWallet.length);
+      const willFreezeWallet = Boolean(existing.isWalletFrozen) || nextWarningCount >= autoFreezeThreshold;
+      const willBlockReferral =
+        willFreezeWallet ||
+        Boolean(existing.isReferralBlocked) ||
+        nextWarningCount >= maxWarningsBeforeBlock;
+
+      batch.update(doc(db, 'wallets', code), {
+        warningCount: nextWarningCount,
+        warningMessage: warnMsg,
+        isReferralBlocked: willBlockReferral,
+        isWalletFrozen: willFreezeWallet,
+        updatedAt: serverTimestamp(),
+      });
+      writeOps++;
+      warnedWallets++;
+      if (willBlockReferral || willFreezeWallet) {
+        restrictedWallets++;
+      }
+
+      walletOutcomeMap.set(code, {
+        status: willBlockReferral || willFreezeWallet ? 'restricted' : 'warned',
+        action: willFreezeWallet
+          ? 'auto_freeze_wallet'
+          : willBlockReferral
+            ? 'auto_block_referral'
+            : 'auto_warn',
+        warningMessage: warnMsg,
+      });
+    }
+
+    for (const alert of targetAlerts) {
+      const code = normalizeWalletCode(alert.referrerWalletCode || alert.suspectWalletCode || '');
+      const outcome = code ? walletOutcomeMap.get(code) : undefined;
+      const fallbackMsg = (alert.warningMessage || cfg.defaultWarningMessage || '').trim().slice(0, 500);
+
+      batch.update(doc(db, 'fraud_alerts', alert.id), {
+        status: outcome?.status || 'warned',
+        warningMessage: outcome?.warningMessage || fallbackMsg,
+        adminAction: outcome?.action || 'auto_warn',
+        adminNote: 'Auto-warned by Anti-Fraud Shield',
+        updatedAt: serverTimestamp(),
+      });
+      writeOps++;
+    }
+
+    if (writeOps > 0) {
+      await batch.commit();
+      trackFirestoreOps({ writes: writeOps });
+    }
+
+    return {
+      processedCount: targetAlerts.length,
+      warnedWallets,
+      restrictedWallets,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'fraud_alerts/auto_warn_batch');
+  }
+}
+
+export async function dismissOpenFraudAlertsBatchAdmin(alertIds: string[]): Promise<number> {
+  const uniqueIds = Array.from(new Set(alertIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  let totalDismissed = 0;
+  try {
+    for (let i = 0; i < uniqueIds.length; i += 200) {
+      const chunk = uniqueIds.slice(i, i + 200);
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.update(doc(db, 'fraud_alerts', id), {
+          status: 'dismissed',
+          adminAction: 'bulk_dismiss',
+          adminNote: 'Cleared by Admin Manager',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      trackFirestoreOps({ writes: chunk.length });
+      totalDismissed += chunk.length;
+    }
+    return totalDismissed;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'fraud_alerts/bulk_dismiss');
   }
 }
 

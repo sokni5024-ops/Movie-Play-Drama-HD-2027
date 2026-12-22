@@ -34,6 +34,7 @@ import {
   saveSnapshotToIndexedDb,
 } from '../lib/backupEngine';
 import {
+  autoProcessOpenFraudAlertsAdmin,
   exportFullFirestoreBackup,
   getEstimatedStorageFromData,
   subscribeAds,
@@ -146,6 +147,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
   const [quotaUsage, setQuotaUsage] = useState<DailyQuotaUsage>(() => getQuotaUsage());
   const [autoBackupReady, setAutoBackupReady] = useState<BackupSnapshot | null>(null);
   const autoBackupRanRef = useRef(false);
+  const autoWarnRunningRef = useRef(false);
+  const autoWarnAttemptedIdsRef = useRef<Set<string>>(new Set());
+  const [autoWarningActive, setAutoWarningActive] = useState(false);
 
   const handleAdminNotify = (msg: string, tone: 'success' | 'info' | 'error' = 'info') => {
     setAdminNotice({ msg, tone });
@@ -219,6 +223,47 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
         // Non-blocking if admin does not have permission yet
       });
   }, [isFullyUnlocked, permissionError, settings.backupFrequency]);
+
+  // Standard Automatic User Warning System: automatically warns violating wallets & resolves open alerts
+  useEffect(() => {
+    if (!isFullyUnlocked || permissionError) return;
+    const afCfg = settings.antiFraudConfig;
+    if (afCfg?.enabled === false || afCfg?.autoWarnOnFraud === false) return;
+
+    const pendingOpen = fraudAlerts.filter(
+      (a) => a.status === 'open' && !autoWarnAttemptedIdsRef.current.has(a.id)
+    );
+    if (pendingOpen.length === 0 || autoWarnRunningRef.current) return;
+
+    const batchAlerts = pendingOpen.slice(0, 120);
+    batchAlerts.forEach((a) => autoWarnAttemptedIdsRef.current.add(a.id));
+    autoWarnRunningRef.current = true;
+    setAutoWarningActive(true);
+
+    void autoProcessOpenFraudAlertsAdmin({
+      alerts: batchAlerts,
+      config: afCfg,
+      maxBatchAlerts: 120,
+    })
+      .then((res) => {
+        if (res.processedCount > 0) {
+          handleAdminNotify(
+            `ប្រព័ន្ធ Anti-Fraud បានព្រមាន User ដោយស្វ័យប្រវត្តិ (${res.processedCount} ករណី · ${res.warnedWallets} កាបូប${
+              res.restrictedWallets > 0 ? ` · បិទសិទ្ធិ ${res.restrictedWallets}` : ''
+            }) រួចរាល់!`,
+            'success'
+          );
+        }
+      })
+      .catch((err) => {
+        batchAlerts.forEach((a) => autoWarnAttemptedIdsRef.current.delete(a.id));
+        console.error('Auto-warn processing failed:', err);
+      })
+      .finally(() => {
+        autoWarnRunningRef.current = false;
+        setAutoWarningActive(false);
+      });
+  }, [isFullyUnlocked, permissionError, fraudAlerts, settings.antiFraudConfig]);
 
   const estimatedStorageBytes = useMemo(
     () =>
@@ -652,25 +697,42 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
           </div>
         )}
 
-        {/* Real-Time Anti-Fraud Notification Banner for Admin Manager */}
-        {openFraudAlertCount > 0 && activeTab !== 'antifraud' && (
-          <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-xs sm:text-sm text-rose-900 dark:text-rose-200">
-              <ShieldAlert className="w-5 h-5 text-rose-500 shrink-0" />
+        {/* Real-Time Anti-Fraud Auto-Warning / Notification Banner */}
+        {autoWarningActive && (
+          <div className="rounded-2xl border border-[#2AABEE]/40 bg-[#2AABEE]/10 p-3.5 sm:p-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs sm:text-sm text-slate-900 dark:text-slate-100">
+              <ShieldCheck className="w-5 h-5 text-[#0088CC] dark:text-[#2AABEE] shrink-0 animate-pulse" />
               <span>
-                <strong>ប្រព័ន្ធ Anti-Fraud រកឃើញការក្លែងបន្លំថ្មី ({openFraudAlertCount} ករណី)!</strong>{' '}
-                Device / Browser / IP / VPN / VPS — ប្រព័ន្ធបានទប់ស្កាត់មិនឱ្យកាក់មាសរួចរាល់។
+                <strong>ប្រព័ន្ធព្រមាន User ដោយស្វ័យប្រវត្តិកំពុងដំណើរការ...</strong>{' '}
+                កំពុងផ្ញើការព្រមានទៅកាន់ User ({openFraudAlertCount} ករណីនៅសល់)។
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('antifraud')}
-              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
-            >
-              ពិនិត្យ &amp; ព្រមាន User →
-            </button>
           </div>
         )}
+
+        {!autoWarningActive &&
+          openFraudAlertCount > 0 &&
+          settings.antiFraudConfig?.autoWarnOnFraud === false &&
+          activeTab !== 'antifraud' && (
+            <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs sm:text-sm text-rose-900 dark:text-rose-200">
+                <ShieldAlert className="w-5 h-5 text-rose-500 shrink-0" />
+                <span>
+                  <strong>ប្រព័ន្ធ Anti-Fraud រកឃើញការក្លែងបន្លំថ្មី ({openFraudAlertCount} ករណី)!</strong>{' '}
+                  មុខងារព្រមានស្វ័យប្រវត្តិកំពុងបិទ (Manual Mode)។
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('antifraud')}
+                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold whitespace-nowrap transition-colors"
+                >
+                  មើល &amp; បើក Auto-Warn →
+                </button>
+              </div>
+            </div>
+          )}
 
         {/* Active Module */}
         {activeTab === 'dashboard' && (
@@ -759,6 +821,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
             settings={settings}
             fraudAlerts={fraudAlerts}
             wallets={wallets}
+            onNotify={handleAdminNotify}
           />
         )}
 

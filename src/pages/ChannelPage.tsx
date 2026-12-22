@@ -139,6 +139,7 @@ import { CoinUnlockModal } from '../components/CoinUnlockModal';
 import { CoinWalletModal, type WalletModalTab } from '../components/CoinWalletModal';
 import { CommunityMoviesSection } from '../components/CommunityMoviesSection';
 import { DistroKidPromoCardView, DistroKidPromoShelf } from '../components/DistroKidPromoCards';
+import { DramaDetailModal } from '../components/DramaDetailModal';
 import { MoviePostCard } from '../components/MoviePostCard';
 import {
   buildUnifiedChannelUpdates,
@@ -187,7 +188,22 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const [fraudAlertBanner, setFraudAlertBanner] = useState<{
     warning: string;
     reasons: string[];
-  } | null>(null);
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem('mpdhd_auto_fraud_warn_v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { warning?: string; reasons?: string[]; savedAt?: number };
+      if (parsed && parsed.warning && Date.now() - (parsed.savedAt || 0) < 7 * 24 * 3600 * 1000) {
+        return {
+          warning: parsed.warning,
+          reasons: Array.isArray(parsed.reasons) ? parsed.reasons : [],
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  });
   const [quickShareOpen, setQuickShareOpen] = useState(false);
   const [copiedQuickLink, setCopiedQuickLink] = useState(false);
   const walletInitDoneRef = useRef(false);
@@ -242,6 +258,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [vipModalOpen, setVipModalOpen] = useState(false);
+  const [detailMovie, setDetailMovie] = useState<Movie | null>(null);
+  const [dramaColCount, setDramaColCount] = useState<number>(() => {
+    if (typeof window === 'undefined') return 3;
+    if (window.innerWidth >= 1280) return 4;
+    if (window.innerWidth >= 640) return 3;
+    return 2;
+  });
   const [notifOpen, setNotifOpen] = useState(false);
   const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [notesQuickOpen, setNotesQuickOpen] = useState(false);
@@ -254,7 +277,19 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     target: WatchTarget;
     token: WatchPassToken;
   } | null>(null);
-  const [violationCount, setViolationCount] = useState(0);
+  const [violationCount, setViolationCount] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem('mpdhd_sec_strikes_v1');
+      if (!raw) return 0;
+      const parsed = JSON.parse(raw) as { count?: number; savedAt?: number };
+      if (parsed && Date.now() - (parsed.savedAt || 0) < 24 * 3600 * 1000) {
+        return Math.max(0, Math.floor(Number(parsed.count) || 0));
+      }
+    } catch {
+      // ignore
+    }
+    return 0;
+  });
   const [securityNotice, setSecurityNotice] = useState<{
     eventType: ProtectionViolationEvent['eventType'];
     reason: string;
@@ -292,9 +327,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     }),
     [settings.contentProtection]
   );
+  const effectiveViolationCount = Math.max(violationCount, wallet?.warningCount || 0);
   const isProtectionLocked =
     effectiveProtection.enabled &&
-    violationCount >= Math.max(1, Number(effectiveProtection.autoLockAfterViolations) || 3);
+    effectiveViolationCount >= Math.max(1, Number(effectiveProtection.autoLockAfterViolations) || 3);
 
   const effectiveSafeMode = isEffectiveSafeMode(settings);
   const cacheTtl = settings.cacheTtlMinutes || 20;
@@ -345,8 +381,16 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const handleProtectionViolation = useCallback(
     (ev: ProtectionViolationEvent) => {
       if (!effectiveProtection.enabled) return;
-      setViolationCount((prev) => prev + 1);
-      if (effectiveProtection.notifyUserWarning) {
+      setViolationCount((prev) => {
+        const next = prev + 1;
+        try {
+          localStorage.setItem('mpdhd_sec_strikes_v1', JSON.stringify({ count: next, savedAt: Date.now() }));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      if (effectiveProtection.notifyUserWarning || settings.antiFraudConfig?.autoWarnOnFraud !== false) {
         setSecurityNotice({
           eventType: ev.eventType,
           reason: ev.reason,
@@ -385,6 +429,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
       effectiveProtection.warningMessage,
       preLinkTarget,
       protectedPlayerState?.target,
+      settings.antiFraudConfig?.autoWarnOnFraud,
       settings.channelName,
       walletCode,
     ]
@@ -447,6 +492,18 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     settings.annualSubscriptionDiscount?.enabled,
     settings.annualCoinGiveaway?.enabled,
   ]);
+
+  // Responsive column count for Hongguo balanced masonry poster grid
+  useEffect(() => {
+    const syncCols = () => {
+      const w = window.innerWidth;
+      const next = w >= 1280 ? 4 : w >= 640 ? 3 : 2;
+      setDramaColCount((prev) => (prev === next ? prev : next));
+    };
+    syncCols();
+    window.addEventListener('resize', syncCols);
+    return () => window.removeEventListener('resize', syncCols);
+  }, []);
 
   // Verify stored VIP session once on load against Firestore
   useEffect(() => {
@@ -557,12 +614,21 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
           cleanUrl.searchParams.delete('r');
           window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
           if (res.fraudBlocked) {
-            setFraudAlertBanner({
+            const nextWarning = {
               warning:
                 res.fraudWarning ||
-                'ប្រព័ន្ធការពារសុវត្ថិភាពបានរកឃើញការក្លែងបន្លំ Invite Friends — ប្រព័ន្ធមិនផ្តល់កាក់មាសទេ ហើយបានរាយការណ៍ទៅ Admin Manager។',
+                'ប្រព័ន្ធការពារសុវត្ថិភាពបានរកឃើញការក្លែងបន្លំ Invite Friends — ប្រព័ន្ធមិនផ្តល់កាក់មាសទេ ហើយបានព្រមានកាបូបដោយស្វ័យប្រវត្តិ។',
               reasons: res.fraudReasons || [],
-            });
+            };
+            setFraudAlertBanner(nextWarning);
+            try {
+              localStorage.setItem(
+                'mpdhd_auto_fraud_warn_v1',
+                JSON.stringify({ ...nextWarning, savedAt: Date.now() })
+              );
+            } catch {
+              // ignore
+            }
           } else if (res.referralAwarded) {
             setReferralToast(
               res.welcomeCoins > 0
@@ -597,7 +663,25 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   // Real-time listener on user's own Gold Coin wallet (1 single doc read)
   useEffect(() => {
     const unsub = subscribeUserWallet(walletCode, (nextWallet) => {
-      if (nextWallet) setWallet(nextWallet);
+      if (nextWallet) {
+        setWallet(nextWallet);
+        // If Admin explicitly unblocked and reset warnings on this wallet, clear local strike caches too
+        if (
+          (nextWallet.warningCount || 0) === 0 &&
+          !nextWallet.warningMessage &&
+          !nextWallet.isWalletFrozen &&
+          !nextWallet.isReferralBlocked
+        ) {
+          try {
+            localStorage.removeItem('mpdhd_sec_strikes_v1');
+            localStorage.removeItem('mpdhd_auto_fraud_warn_v1');
+          } catch {
+            // ignore
+          }
+          setViolationCount(0);
+          setFraudAlertBanner(null);
+        }
+      }
     });
     return unsub;
   }, [walletCode]);
@@ -1253,13 +1337,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   }, [settings.channelLogo]);
 
   return (
-    <div className="min-h-screen bg-[#EEF2F6] dark:bg-[#0E1621] text-slate-900 dark:text-slate-100 transition-colors">
-      {/* Compact Sticky Telegram Channel Header (Viewer-Only Controls; Admin button only if already signed in as Admin) */}
-      <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 dark:bg-[#17212B]/95 backdrop-blur-md border-b border-slate-200 dark:border-white/10">
-        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2.5 sm:gap-5">
+    <div className="min-h-screen bg-[#F5F6F8] dark:bg-[#0B0D12] text-slate-900 dark:text-slate-100 transition-colors">
+      {/* Compact Sticky Hongguo Theater Header (Viewer-Only Controls; Admin button only if already signed in as Admin) */}
+      <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 dark:bg-[#141821]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-white/[0.08]">
+        <div className="max-w-[1380px] mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2.5 sm:gap-5">
           {/* Zone 1: Channel Identity */}
           <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full overflow-hidden border border-slate-200 dark:border-white/15 shrink-0 bg-slate-900">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl overflow-hidden border border-slate-200 dark:border-white/15 shrink-0 bg-slate-900">
               <SmartImage
                 src={settings.channelLogo}
                 alt={settings.channelName}
@@ -1274,35 +1358,35 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono tabular-nums">
                 {settings.subscriberCountLabel?.trim()
                   ? settings.subscriberCountLabel
-                  : `${movies.length} ${movies.length === 1 ? 'post' : 'posts'} · ${settings.channelHandle}`}
+                  : `${movies.length} ${movies.length === 1 ? 'drama' : 'dramas'} · ${settings.channelHandle}`}
               </div>
             </div>
           </div>
 
-          {/* Zone 2: Channel Search Bar (Desktop) */}
+          {/* Zone 2: Pill Search Bar (Desktop) */}
           <div className="hidden md:flex flex-1 max-w-md relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search movies, series, episodes (រឿងភាគ)..."
-              className="w-full pl-10 pr-4 py-2 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#0E1621] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2AABEE]/40"
+              placeholder="ស្វែងរករឿងខ្លី, រឿងភាគ, Movies..."
+              className="w-full pl-10 pr-4 py-2 text-sm rounded-full border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#0B0D12] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#FF2E4D]/40"
             />
           </div>
 
-          {/* Zone 3: Viewer Actions (Gold Coin Wallet, Notification Bell, Theme Toggle, VIP Pass) */}
+          {/* Zone 3: Viewer Actions (Gold Coin Wallet, Optional Unlocked Tools, Notes, Bell, Theme, VIP Pass) */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => (pendingGifts.length > 0 ? setGiftModalOpen(true) : openWalletModal('topup'))}
               title={`Gold Coin Wallet, 4-Digit Code & Top-Up (${coinLabel})`}
-              className="relative min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-mono font-bold whitespace-nowrap shrink-0 transition-colors"
+              className="relative min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-mono font-bold whitespace-nowrap shrink-0 transition-colors"
             >
               <Coins className="w-4 h-4 shrink-0 text-amber-500" />
               <span>{formatCoinAmount(wallet?.balance || 0)}</span>
               {pendingGifts.length > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center animate-pulse">
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF2E4D] text-white text-[10px] font-bold flex items-center justify-center animate-pulse">
                   {pendingGifts.length}
                 </span>
               )}
@@ -1317,7 +1401,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   onClick={() => setDownloaderModalOpen(true)}
                   aria-label={downloaderCfg.title}
                   title={downloaderCfg.title}
-                  className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                  className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 px-3 py-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
                 >
                   <Download className="w-4 h-4 shrink-0" />
                   <span>{downloaderCfg.buttonLabel}</span>
@@ -1336,7 +1420,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   onClick={() => setTranslateModalOpen(true)}
                   aria-label={translateCfg.title}
                   title={translateCfg.title}
-                  className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                  className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
                 >
                   <Languages className="w-4 h-4 shrink-0" />
                   <span>{translateCfg.buttonLabel}</span>
@@ -1351,9 +1435,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               onClick={() => setNotesModalOpen(true)}
               aria-label="របៀបប្រើប្រាស់ និងមើលរឿង (Notes)"
               title="របៀបប្រើប្រាស់ និងមើលរឿង (Notes)"
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
             >
-              <BookOpen className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE] shrink-0" />
+              <BookOpen className="w-4 h-4 text-[#FF2E4D] shrink-0" />
               <span className="hidden sm:inline">របៀបមើល</span>
             </button>
 
@@ -1361,11 +1445,11 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               type="button"
               onClick={handleOpenNotifications}
               aria-label="Channel notifications"
-              className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
+              className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
             >
               <Bell className="w-5 h-5" />
               {unreadAnnouncementCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold font-mono flex items-center justify-center">
+                <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF2E4D] text-white text-[10px] font-bold font-mono flex items-center justify-center">
                   {unreadAnnouncementCount > 9 ? '9+' : unreadAnnouncementCount}
                 </span>
               )}
@@ -1375,7 +1459,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               type="button"
               onClick={onToggleTheme}
               aria-label="Toggle dark or light mode"
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
             >
               {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             </button>
@@ -1383,10 +1467,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             <button
               type="button"
               onClick={() => setVipModalOpen(true)}
-              className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 transition-colors ${
                 isVip
                   ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35'
-                  : 'bg-[#0088CC] hover:bg-[#0077B3] text-white'
+                  : 'bg-[#FF2E4D] hover:bg-[#E6203E] text-white'
               }`}
             >
               <Crown className="w-4 h-4 shrink-0" />
@@ -1399,7 +1483,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 type="button"
                 onClick={onOpenAdmin}
                 title="Open Admin Manager"
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-full border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
               >
                 <Lock className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">Admin</span>
@@ -1409,14 +1493,14 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         </div>
       </header>
 
-      {/* Main Desktop 2-Column / Mobile 1-Column Telegram Channel Workspace */}
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 flex flex-col lg:flex-row items-start gap-6 pb-28">
-        {/* Left Telegram Channel Info & Filters Sidebar (Desktop) */}
-        <aside className="hidden lg:block w-80 shrink-0 sticky top-22 space-y-4">
-          {/* Channel Info Card */}
-          <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-5 space-y-4">
-            <div className="flex items-center gap-3.5">
-              <div className="w-14 h-14 rounded-2xl overflow-hidden border border-slate-200 dark:border-white/10 shrink-0 bg-slate-900">
+      {/* Main Hongguo Desktop 2-Column Theater Workspace / Mobile Discovery Grid */}
+      <div className="max-w-[1380px] mx-auto px-3 sm:px-6 py-4 sm:py-6 flex flex-col lg:flex-row items-start gap-6 pb-28">
+        {/* Left Theater Account & Navigation Rail (Desktop) */}
+        <aside className="hidden lg:block w-72 shrink-0 sticky top-20 space-y-4">
+          {/* Channel Identity & VIP Card */}
+          <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] p-4 space-y-3.5">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl overflow-hidden border border-slate-200 dark:border-white/10 shrink-0 bg-slate-900">
                 <SmartImage
                   src={settings.channelLogo}
                   alt={settings.channelName}
@@ -1425,28 +1509,28 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 />
               </div>
               <div className="min-w-0">
-                <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
                   {settings.channelName}
                 </h2>
-                <div className="text-xs text-[#0088CC] dark:text-[#2AABEE] font-mono truncate">
+                <div className="text-xs text-[#FF2E4D] font-mono truncate">
                   {settings.channelHandle}
                 </div>
-                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
                   {settings.subscriberCountLabel?.trim()
                     ? settings.subscriberCountLabel
-                    : `${movies.length} ${movies.length === 1 ? 'post' : 'posts'}`}
+                    : `${movies.length} ${movies.length === 1 ? 'drama' : 'dramas'}`}
                 </div>
               </div>
             </div>
 
             {settings.channelDescription && (
-              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                 {settings.channelDescription}
               </p>
             )}
 
             {/* Active VIP Status OR Upgrade Prompt */}
-            <div className="pt-3 border-t border-slate-200 dark:border-white/10 space-y-2.5">
+            <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] space-y-2">
               {isVip && vipSession ? (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs font-semibold text-amber-600 dark:text-amber-400">
@@ -1464,7 +1548,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   <button
                     type="button"
                     onClick={() => setVipModalOpen(true)}
-                    className="w-full py-2 text-xs font-medium rounded-xl bg-slate-100 dark:bg-[#0E1621] hover:bg-slate-200 dark:hover:bg-white/10 text-slate-800 dark:text-slate-200 transition-colors"
+                    className="w-full py-2 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-[#0B0D12] hover:bg-slate-200 dark:hover:bg-white/10 text-slate-800 dark:text-slate-200 transition-colors"
                   >
                     View VIP Code &amp; Details
                   </button>
@@ -1485,7 +1569,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                       value={quickRestoreCode}
                       onChange={(e) => setQuickRestoreCode(e.target.value.toUpperCase())}
                       placeholder="Restore VIP code..."
-                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono uppercase rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] text-slate-900 dark:text-slate-100"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono uppercase rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] text-slate-900 dark:text-slate-100"
                     />
                     <button
                       type="submit"
@@ -1503,23 +1587,22 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
           </div>
 
           {/* Gold Coin Wallet, Top-Up & Earn from Ads Sidebar Card */}
-          <div className="rounded-2xl border border-amber-500/30 bg-white dark:bg-[#17212B] p-4 space-y-3">
+          <div className="rounded-2xl border border-amber-500/30 bg-white dark:bg-[#141821] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
                 <Coins className="w-4 h-4 text-amber-500" />
-                <span>កាបូប{coinLabel} (Gold Wallet)</span>
+                <span>កាបូប{coinLabel}</span>
               </div>
               <span className="font-mono font-bold text-sm text-amber-600 dark:text-amber-400">
-                {formatCoinAmount(wallet?.balance || 0)} {coinLabel}
+                {formatCoinAmount(wallet?.balance || 0)}
               </span>
             </div>
 
-            {/* Unique Random 4-Digit User ID Code Badge */}
             {wallet?.shortCode && (
               <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2">
                 <div className="min-w-0">
                   <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                    លេខកូដ ៤ ខ្ទង់ផ្ទាល់ខ្លួន (ទទួលកាក់ពី Admin)
+                    លេខកូដ ៤ ខ្ទង់ផ្ទាល់ខ្លួន
                   </div>
                   <div className="font-mono font-bold text-sm tracking-widest text-amber-700 dark:text-amber-300 flex items-center gap-1">
                     <Hash className="w-3.5 h-3.5" />
@@ -1548,46 +1631,39 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors"
               >
                 <Gift className="w-4 h-4" />
-                <span>បើកទទួលកាដូកាក់មាស ({pendingGifts.length})</span>
+                <span>បើកទទួលកាដូ ({pendingGifts.length})</span>
               </button>
             )}
 
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              {adRewardEnabled
-                ? `មើល Ads (${adRewardMeta.shortBadge} ${coinLabel}/ដង), ណែនាំមិត្ត (+${rewardCoins}) ឬ Top-Up តាម KHQR ដើម្បីដោះសោរឿងពិសេស!`
-                : referralEnabled
-                ? `ណែនាំមិត្តភក្តិ ១ នាក់ ទទួលបាន +${rewardCoins} ${coinLabel} ឬ Top-Up តាម KHQR!`
-                : 'ប្រើកាក់មាសដើម្បីដោះសោរឿងជាប់កាក់មាស និងពិនិត្យរបាយការណ៍ប្រើប្រាស់។'}
-            </p>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => openWalletModal('topup')}
-                className="py-2 px-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                className="py-2 px-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors"
               >
                 <CreditCard className="w-3.5 h-3.5" />
-                Top-Up កាក់
+                Top-Up
               </button>
               <button
                 type="button"
                 onClick={() => openWalletModal('earn_ads')}
-                className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                className="py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                រកកាក់ពី Ads
+                រកកាក់ Ads
               </button>
               <button
                 type="button"
                 onClick={() => openWalletModal('invite')}
-                className="py-2 px-2.5 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                className="py-2 px-2 rounded-xl bg-[#FF2E4D] hover:bg-[#E6203E] text-white text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors"
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                Invite Friends
+                Invite
               </button>
               <button
                 type="button"
                 onClick={() => openWalletModal('report')}
-                className="py-2 px-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] hover:bg-slate-100 dark:hover:bg-white/5 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                className="py-2 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] hover:bg-slate-100 dark:hover:bg-white/5 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors"
               >
                 <History className="w-3.5 h-3.5" />
                 របាយការណ៍
@@ -1595,35 +1671,12 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             </div>
           </div>
 
-          {/* Categories Sidebar List */}
-          <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-4 space-y-2.5">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
-              Browse Categories
-            </div>
-            <div className="flex flex-col gap-1">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`w-full text-left px-3 py-2 rounded-xl text-sm font-medium transition-colors ${
-                    selectedCategory === cat
-                      ? 'bg-[#2AABEE]/15 text-[#0088CC] dark:text-[#2AABEE]'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Protected Video Downloader Quick Card */}
+          {/* Protected Video Downloader Quick Card (only if unlocked or Admin) */}
           {downloaderCfg.enabled &&
             downloaderCfg.showInSidebar &&
             ((!downloaderCfg.isHidden && downloaderCfg.accessMode !== 'admin_only') ||
               Boolean(adminUser)) && (
-              <div className="rounded-2xl border border-emerald-500/35 bg-white dark:bg-[#17212B] p-4 space-y-3">
+              <div className="rounded-2xl border border-emerald-500/35 bg-white dark:bg-[#141821] p-4 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -1663,12 +1716,12 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               </div>
             )}
 
-          {/* Protected NTB Video Translate Quick Card */}
+          {/* Protected NTB Video Translate Quick Card (only if unlocked or Admin) */}
           {translateCfg.enabled &&
             translateCfg.showInSidebar &&
             ((!translateCfg.isHidden && translateCfg.accessMode !== 'admin_only') ||
               Boolean(adminUser)) && (
-              <div className="rounded-2xl border border-violet-500/35 bg-white dark:bg-[#17212B] p-4 space-y-3">
+              <div className="rounded-2xl border border-violet-500/35 bg-white dark:bg-[#141821] p-4 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <div className="w-8 h-8 rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
@@ -1710,9 +1763,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
           {/* Channel Support Contact */}
           {(supportUrl || supportQrSrc) && (
-            <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-4 space-y-2.5">
+            <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] p-4 space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                <HelpCircle className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE]" />
+                <HelpCircle className="w-4 h-4 text-[#FF2E4D]" />
                 <span>Channel Support</span>
               </div>
               {supportQrSrc && (
@@ -1728,7 +1781,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   href={supportUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="block text-xs font-medium text-[#0088CC] dark:text-[#2AABEE] hover:underline truncate"
+                  className="block text-xs font-medium text-[#FF2E4D] hover:underline truncate"
                 >
                   Contact Support →
                 </a>
@@ -1737,9 +1790,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
           )}
         </aside>
 
-        {/* Main Vertical Telegram Channel Feed */}
-        <main className="flex-1 min-w-0 w-full max-w-3xl mx-auto lg:mx-0 space-y-4">
-          {/* Real-Time Content Protection Warning Notification (Anti-Piracy / Anti-Screen Capture / Anti-Bypass) */}
+        {/* Main Hongguo Short Drama Theater Stage */}
+        <main className="flex-1 min-w-0 w-full space-y-4">
+          {/* Real-Time Content Protection Warning Notification */}
           {securityNotice && (
             <div className="rounded-2xl border border-rose-500/50 bg-rose-500/12 p-4 space-y-1.5 shadow-sm">
               <div className="flex items-start justify-between gap-3">
@@ -1755,7 +1808,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                             : 'ប្រព័ន្ធការពារការ Bypass (Anti-Bypass Shield)'}
                       </span>
                       <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-[10px] font-mono">
-                        {violationCount}/{Math.max(1, Number(effectiveProtection.autoLockAfterViolations) || 3)}
+                        {effectiveViolationCount}/{Math.max(1, Number(effectiveProtection.autoLockAfterViolations) || 3)}
                       </span>
                     </div>
                     <p className="text-xs font-semibold text-rose-900 dark:text-rose-100">
@@ -1778,19 +1831,26 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             </div>
           )}
 
-          {/* Anti-Fraud Policy Warning Banner (Triggered live OR sent by Admin Manager) */}
+          {/* Anti-Fraud Policy Warning Banner (Triggered automatically on client OR synced from wallet) */}
           {(fraudAlertBanner || wallet?.warningMessage || wallet?.isWalletFrozen || wallet?.isReferralBlocked) && (
             <div className="rounded-2xl border border-rose-500/45 bg-rose-500/10 p-4 space-y-2">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
                   <ShieldAlert className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
                   <div className="space-y-1 min-w-0">
-                    <div className="text-xs sm:text-sm font-bold text-rose-800 dark:text-rose-200">
-                      {wallet?.isWalletFrozen
-                        ? 'កាបូបកាក់មាសត្រូវបានបង្កកដោយ Admin Manager (Wallet Frozen)'
-                        : wallet?.isReferralBlocked
-                          ? 'សិទ្ធិទទួលកាក់ពី Invite Friends ត្រូវបានដាក់កម្រិត'
-                          : 'ការព្រមានពីប្រព័ន្ធការពារសុវត្ថិភាព (Anti-Fraud Policy Warning)'}
+                    <div className="text-xs sm:text-sm font-bold text-rose-800 dark:text-rose-200 flex flex-wrap items-center gap-2">
+                      <span>
+                        {wallet?.isWalletFrozen
+                          ? 'កាបូបកាក់មាសត្រូវបានបង្កកដោយស្វ័យប្រវត្តិ (Wallet Frozen)'
+                          : wallet?.isReferralBlocked
+                            ? 'សិទ្ធិទទួលកាក់ពី Invite Friends ត្រូវបានដាក់កម្រិតដោយស្វ័យប្រវត្តិ'
+                            : 'ការព្រមានដោយស្វ័យប្រវត្តិពីប្រព័ន្ធការពារ (Auto-Warning Shield)'}
+                      </span>
+                      {(wallet?.warningCount || 0) > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-[10px] font-mono">
+                          ព្រមានលើកទី {wallet?.warningCount}
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-rose-900/90 dark:text-rose-100/90 leading-relaxed">
                       {wallet?.warningMessage || fraudAlertBanner?.warning}
@@ -1807,7 +1867,14 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 {fraudAlertBanner && !wallet?.warningMessage && !wallet?.isWalletFrozen && !wallet?.isReferralBlocked && (
                   <button
                     type="button"
-                    onClick={() => setFraudAlertBanner(null)}
+                    onClick={() => {
+                      setFraudAlertBanner(null);
+                      try {
+                        localStorage.removeItem('mpdhd_auto_fraud_warn_v1');
+                      } catch {
+                        // ignore
+                      }
+                    }}
                     className="text-rose-600 dark:text-rose-300 p-1 shrink-0"
                   >
                     <X className="w-4 h-4" />
@@ -1997,13 +2064,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
           {/* Live New Movie / Admin Update Banner (Synced for Old, New & Chained Invite Links) */}
           {latestUnreadUpdate && dismissedUpdateBannerId !== latestUnreadUpdate.id && (
-            <div className="rounded-2xl border border-[#2AABEE]/45 bg-gradient-to-r from-[#0088CC]/12 via-[#2AABEE]/8 to-emerald-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
+            <div className="rounded-2xl border border-[#FF2E4D]/35 bg-gradient-to-r from-[#FF2E4D]/10 via-[#FF6B81]/5 to-emerald-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
               <div className="flex items-start gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-[#0088CC] text-white flex items-center justify-center shrink-0 mt-0.5">
+                <div className="w-8 h-8 rounded-xl bg-[#FF2E4D] text-white flex items-center justify-center shrink-0 mt-0.5">
                   <Bell className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#0088CC] dark:text-[#2AABEE]">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#FF2E4D] dark:text-[#FF5C75]">
                     Update ថ្មីពី Admin ({unreadAnnouncementCount} ថ្មី)
                   </div>
                   <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
@@ -2028,7 +2095,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                       setLastSeenAnnMs(newestMs);
                       setDismissedUpdateBannerId(latestUnreadUpdate.id);
                     }}
-                    className="px-3 py-1.5 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-bold whitespace-nowrap transition-colors"
+                    className="px-3 py-1.5 rounded-xl bg-[#FF2E4D] hover:bg-[#E02441] text-white text-xs font-bold whitespace-nowrap transition-colors"
                   >
                     មើលរឿងថ្មី
                   </button>
@@ -2036,7 +2103,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 <button
                   type="button"
                   onClick={handleOpenNotifications}
-                  className="px-2.5 py-1.5 rounded-xl border border-[#2AABEE]/40 bg-white/80 dark:bg-[#0E1621] text-xs font-semibold text-[#0088CC] dark:text-[#2AABEE] whitespace-nowrap"
+                  className="px-2.5 py-1.5 rounded-xl border border-[#FF2E4D]/35 bg-white/90 dark:bg-[#141821] text-xs font-semibold text-[#FF2E4D] dark:text-[#FF5C75] whitespace-nowrap"
                 >
                   ទាំងអស់
                 </button>
@@ -2067,13 +2134,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search movies, series, episodes (រឿងភាគ)..."
-              className="w-full pl-10 pr-4 py-2.5 text-sm rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2AABEE]/40"
+              placeholder="ស្វែងរករឿងភាគ និងរឿងដុំ..."
+              className="w-full pl-10 pr-4 py-2.5 text-sm rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#141821] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#FF2E4D]/35"
             />
           </div>
 
           {/* Compact Standard Usage Notes & How-to-Watch Bar */}
-          <section className="rounded-2xl border border-[#2AABEE]/25 bg-white dark:bg-[#17212B] overflow-hidden">
+          <section className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] overflow-hidden">
             <div className="px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -2081,7 +2148,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 aria-expanded={notesQuickOpen}
                 className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
               >
-                <div className="w-7 h-7 rounded-lg bg-[#2AABEE]/15 text-[#0088CC] dark:text-[#2AABEE] flex items-center justify-center shrink-0">
+                <div className="w-7 h-7 rounded-lg bg-[#FF2E4D]/12 text-[#FF2E4D] dark:text-[#FF5C75] flex items-center justify-center shrink-0">
                   <BookOpen className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
@@ -2100,7 +2167,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               <button
                 type="button"
                 onClick={() => setNotesModalOpen(true)}
-                className="px-3 py-1.5 rounded-xl bg-[#2AABEE]/12 hover:bg-[#2AABEE]/20 text-[#0088CC] dark:text-[#2AABEE] text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors"
+                className="px-3 py-1.5 rounded-xl bg-[#FF2E4D]/10 hover:bg-[#FF2E4D]/20 text-[#FF2E4D] dark:text-[#FF5C75] text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors"
               >
                 អានលម្អិត
               </button>
@@ -2108,20 +2175,20 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
             {notesQuickOpen && (
               <div className="px-4 pb-3.5 pt-2 border-t border-slate-100 dark:border-white/5 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px] text-slate-600 dark:text-slate-300">
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0E1621] space-y-1">
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0D12] space-y-1">
                   <div className="font-bold text-slate-900 dark:text-white">១. មើលរឿងឥតគិតថ្លៃ</div>
                   <p className="leading-relaxed">
                     ចុចរឿង → រង់ចាំ Ads → អូសចុះឡើង (Scroll) ឱ្យអស់នាទី រួចចុច <strong>Back</strong> ដើម្បីចូល Google Drive។
                   </p>
                 </div>
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0E1621] space-y-1">
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0D12] space-y-1">
                   <div className="font-bold text-amber-600 dark:text-amber-300">២. រក {coinLabel} ឥតគិតថ្លៃ</div>
                   <p className="leading-relaxed">
                     ចុច <strong>Invite Friends / Share</strong> ផ្ញើ Link ឱ្យមិត្តភក្តិ ដើម្បីទទួល {coinLabel} បើករឿងពិសេស។
                   </p>
                 </div>
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0E1621] space-y-1">
-                  <div className="font-bold text-[#0088CC] dark:text-[#2AABEE]">៣. VIP មើលភ្លាមៗ</div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0D12] space-y-1">
+                  <div className="font-bold text-[#FF2E4D] dark:text-[#FF5C75]">៣. VIP មើលភ្លាមៗ</div>
                   <p className="leading-relaxed">
                     ចុច <strong>Get VIP</strong> ស្កេន KHQR រួចផ្ញើវិក្កយបត្រ ដើម្បីមើលរឿងភ្លាមៗគ្មាន Ads។
                   </p>
@@ -2135,15 +2202,15 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             <button
               type="button"
               onClick={() => scrollToMovie(pinnedMovies[0].id)}
-              className="w-full rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] px-4 py-3 flex items-center justify-between gap-3 text-left hover:border-[#2AABEE]/50 transition-colors"
+              className="w-full rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] px-4 py-3 flex items-center justify-between gap-3 text-left hover:border-[#FF2E4D]/50 transition-colors"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-[#2AABEE]/15 text-[#0088CC] dark:text-[#2AABEE] flex items-center justify-center shrink-0">
+                <div className="w-8 h-8 rounded-lg bg-[#FF2E4D]/12 text-[#FF2E4D] dark:text-[#FF5C75] flex items-center justify-center shrink-0">
                   <Pin className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[11px] font-semibold text-[#0088CC] dark:text-[#2AABEE]">
-                    Pinned Message
+                  <div className="text-[11px] font-semibold text-[#FF2E4D] dark:text-[#FF5C75]">
+                    Pinned Drama
                   </div>
                   <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                     {pinnedMovies[0].khmerTitle
@@ -2158,7 +2225,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
           {/* Live OR Upcoming Gold Coin Discount Event Banner */}
           {resolvedCoinEvent.status === 'active' && (
-            <section className="rounded-2xl border border-rose-500/40 bg-gradient-to-br from-rose-500/12 via-amber-500/10 to-white dark:to-[#17212B] p-4 sm:p-5 space-y-3.5 shadow-sm">
+            <section className="rounded-2xl border border-rose-500/40 bg-gradient-to-br from-[#FF2E4D]/12 via-amber-500/10 to-white dark:to-[#141821] p-4 sm:p-5 space-y-3.5 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -2175,7 +2242,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   </h2>
                 </div>
 
-                <div className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/90 dark:bg-[#0E1621]/90 border border-rose-500/30 self-start sm:self-auto shrink-0">
+                <div className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/90 dark:bg-[#0B0D12]/90 border border-rose-500/30 self-start sm:self-auto shrink-0">
                   <Clock className="w-4 h-4 text-rose-500 shrink-0" />
                   <div className="leading-tight">
                     <div className="text-[10px] text-slate-500 dark:text-slate-400">
@@ -2203,13 +2270,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                       key={m.id}
                       type="button"
                       onClick={() => scrollToMovie(m.id)}
-                      className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-white/95 dark:bg-[#0E1621]/90 border border-slate-200 dark:border-white/10 hover:border-rose-500/60 transition-colors shrink-0 text-left max-w-[230px]"
+                      className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-white/95 dark:bg-[#0B0D12]/90 border border-slate-200 dark:border-white/[0.08] hover:border-rose-500/60 transition-colors shrink-0 text-left max-w-[230px]"
                     >
-                      <div className="w-11 h-8 rounded-lg overflow-hidden bg-slate-200 dark:bg-white/5 shrink-0">
+                      <div className="w-10 rounded-lg overflow-hidden bg-slate-200 dark:bg-white/5 shrink-0">
                         <SmartImage
                           src={m.thumbnail}
                           alt={m.title}
-                          className="w-full h-full object-cover"
+                          naturalAspect
                         />
                       </div>
                       <div className="min-w-0">
@@ -2233,7 +2300,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
           )}
 
           {resolvedCoinEvent.status === 'upcoming' && (
-            <div className="rounded-2xl border border-[#2AABEE]/35 bg-[#2AABEE]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="rounded-2xl border border-[#FF2E4D]/30 bg-[#FF2E4D]/8 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 text-slate-800 dark:text-slate-100">
                 <Flame className="w-4 h-4 text-rose-500 shrink-0" />
                 <span>
@@ -2246,7 +2313,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   <strong className="font-mono">{formatEventDateTime(resolvedCoinEvent.cycleStartMs)}</strong>
                 </span>
               </div>
-              <span className="font-mono font-bold text-[#0088CC] dark:text-[#2AABEE]">
+              <span className="font-mono font-bold text-[#FF2E4D] dark:text-[#FF5C75]">
                 {formatEventCountdown(resolvedCoinEvent.cycleStartMs, nowMs)}
               </span>
             </div>
@@ -2255,7 +2322,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
           {/* Annual Year-End Spotlight Banner (Dec 31 12:00 PM Monthly VIP Sale & Gold Coin Giveaway) */}
           {(resolvedAnnualVipSale.status !== 'disabled' ||
             resolvedAnnualGiveaway.status !== 'disabled') && (
-            <section className="rounded-2xl border border-amber-500/35 bg-gradient-to-br from-amber-500/12 via-[#2AABEE]/8 to-white dark:to-[#17212B] p-4 space-y-3 shadow-sm">
+            <section className="rounded-2xl border border-amber-500/35 bg-gradient-to-br from-amber-500/12 via-[#FF2E4D]/6 to-white dark:to-[#141821] p-4 space-y-3 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <div className="w-8 h-8 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
@@ -2273,7 +2340,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   </div>
                 </div>
                 {wallet?.shortCode && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/85 dark:bg-[#0E1621]/90 border border-amber-500/35 text-xs font-mono font-bold text-amber-700 dark:text-amber-300">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/85 dark:bg-[#0B0D12]/90 border border-amber-500/35 text-xs font-mono font-bold text-amber-700 dark:text-amber-300">
                     កូដផ្សងសំណាងអ្នក៖ #{wallet.shortCode}
                   </span>
                 )}
@@ -2281,7 +2348,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                 {resolvedAnnualVipSale.status !== 'disabled' && (
-                  <div className="rounded-xl border border-amber-500/25 bg-white/80 dark:bg-[#0E1621]/80 p-3 flex flex-col justify-between gap-2">
+                  <div className="rounded-xl border border-amber-500/25 bg-white/80 dark:bg-[#0B0D12]/80 p-3 flex flex-col justify-between gap-2">
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-1">
                         <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1">
@@ -2303,7 +2370,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                           {resolvedAnnualVipSale.originalPrice} {settings.monthlyVipCurrency}
                         </span>
                         <strong className="font-mono text-emerald-600 dark:text-emerald-400">
-                          {resolvedAnnualVipSale.finalPrice} {settings.monthlyVipCurrency}
+                          {resolvedAnnualVipSale.salePrice} {settings.monthlyVipCurrency}
                         </strong>{' '}
                         ·{' '}
                         {resolvedAnnualVipSale.status === 'active'
@@ -2329,14 +2396,14 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 )}
 
                 {resolvedAnnualGiveaway.status !== 'disabled' && (
-                  <div className="rounded-xl border border-[#2AABEE]/25 bg-white/80 dark:bg-[#0E1621]/80 p-3 space-y-1.5">
+                  <div className="rounded-xl border border-[#FF2E4D]/25 bg-white/80 dark:bg-[#0B0D12]/80 p-3 space-y-1.5">
                     <div className="flex items-center justify-between gap-1">
                       <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1">
-                        <Gift className="w-3.5 h-3.5 text-[#0088CC] dark:text-[#2AABEE]" />
+                        <Gift className="w-3.5 h-3.5 text-[#FF2E4D] dark:text-[#FF5C75]" />
                         ចែកកាក់ប្រចាំឆ្នាំ ({resolvedAnnualGiveaway.config.totalPoolCoins.toLocaleString()}{' '}
                         {coinLabel})
                       </span>
-                      <span className="text-[10px] font-mono font-bold text-[#0088CC] dark:text-[#2AABEE]">
+                      <span className="text-[10px] font-mono font-bold text-[#FF2E4D] dark:text-[#FF5C75]">
                         {resolvedAnnualGiveaway.config.winnerCount} នាក់
                       </span>
                     </div>
@@ -2392,15 +2459,15 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             </section>
           )}
 
-          {/* Interactive Filter Controls */}
+          {/* Interactive Hongguo Theater Tabs & Genre Filter Strip */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#17212B] border border-slate-200 dark:border-white/10 overflow-x-auto max-w-full">
+              <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white dark:bg-[#141821] border border-slate-200/80 dark:border-white/[0.08] overflow-x-auto no-scrollbar max-w-full">
                 {(
                   [
-                    { id: 'all', label: 'All Feed' },
-                    { id: 'movie', label: 'Movies' },
-                    { id: 'series', label: 'Series' },
+                    { id: 'all', label: 'ទាំងអស់ (All)' },
+                    { id: 'series', label: 'រឿងភាគ (Series)' },
+                    { id: 'movie', label: 'រឿងដុំ (Movies)' },
                     ...(settings.communityEnabled !== false
                       ? [
                           {
@@ -2413,7 +2480,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                       ? [{ id: 'event_sale' as const, label: `Event ${resolvedCoinEvent.discountBadgeText}` }]
                       : []),
                     { id: 'coins', label: coinLabel },
-                    { id: 'vip', label: 'VIP Only' },
+                    { id: 'vip', label: 'VIP' },
                   ] as Array<{
                     id: 'all' | 'movie' | 'series' | 'community' | 'vip' | 'coins' | 'event_sale';
                     label: string;
@@ -2423,15 +2490,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                     key={tab.id}
                     type="button"
                     onClick={() => setTypeFilter(tab.id)}
-                    className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
+                    className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-bold rounded-xl whitespace-nowrap transition-colors ${
                       typeFilter === tab.id
-                        ? tab.id === 'event_sale'
-                          ? 'bg-rose-500 text-white'
-                          : tab.id === 'community'
+                        ? tab.id === 'community'
                           ? 'bg-emerald-600 text-white'
-                          : 'bg-[#0088CC] text-white'
+                          : 'bg-[#FF2E4D] text-white'
                         : tab.id === 'event_sale'
-                        ? 'text-rose-600 dark:text-rose-400 hover:bg-rose-500/10'
+                        ? 'text-[#FF2E4D] hover:bg-[#FF2E4D]/10'
                         : tab.id === 'community'
                         ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -2567,18 +2632,18 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               </div>
             </div>
 
-            {/* Mobile Horizontal Category Bar (Official Feed only) */}
-            {typeFilter !== 'community' && (
-              <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto pb-1">
+            {/* Unified Horizontal Category Strip (Mobile + Desktop) */}
+            {typeFilter !== 'community' && categories.length > 1 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                 {categories.map((cat) => (
                   <button
                     key={cat}
                     type="button"
                     onClick={() => setSelectedCategory(cat)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors ${
                       selectedCategory === cat
-                        ? 'border-[#2AABEE] bg-[#2AABEE]/15 text-[#0088CC] dark:text-[#2AABEE]'
-                        : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-slate-600 dark:text-slate-300'
+                        ? 'border-[#FF2E4D] bg-[#FF2E4D]/12 text-[#FF2E4D]'
+                        : 'border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-white/20'
                     }`}
                   >
                     {cat}
@@ -2597,7 +2662,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             />
           )}
 
-          {/* Top Banner DistroKid Promo Cards (when configured with placement === 'top_banner') */}
+          {/* Top Banner DistroKid Promo Cards */}
           {topBannerDistroKidCards.length > 0 && (
             <DistroKidPromoCardView
               card={topBannerDistroKidCards[0]}
@@ -2606,7 +2671,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             />
           )}
 
-          {/* DistroKid Promo Cards Showcase (1080×1920 / 9:16 Vertical Releases) */}
+          {/* DistroKid Promo Cards Showcase */}
           {shelfDistroKidCards.length > 0 && (
             <DistroKidPromoShelf
               cards={shelfDistroKidCards}
@@ -2614,7 +2679,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             />
           )}
 
-          {/* Separated Community Stories Feed ("រឿងទូទៅ") OR Official Admin Vertical Channel Feed */}
+          {/* Separated Community Stories Feed ("រឿងទូទៅ") OR Hongguo Balanced Natural-Aspect Poster Masonry */}
           {typeFilter === 'community' ? (
             <CommunityMoviesSection
               posts={communityPosts}
@@ -2629,23 +2694,23 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               }}
             />
           ) : loading ? (
-            <div className="space-y-4">
-              {[1, 2].map((n) => (
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
+              {[1, 2, 3, 4, 5, 6].map((n) => (
                 <div
                   key={n}
-                  className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] overflow-hidden animate-pulse"
+                  className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] overflow-hidden animate-pulse"
                 >
-                  <div className="aspect-video bg-slate-200 dark:bg-white/5" />
-                  <div className="p-5 space-y-3">
-                    <div className="h-3 w-48 rounded bg-slate-200 dark:bg-white/10" />
-                    <div className="h-5 w-3/4 rounded bg-slate-200 dark:bg-white/10" />
-                    <div className="h-3 w-full rounded bg-slate-200 dark:bg-white/5" />
+                  <div className="aspect-[3/4] bg-slate-200 dark:bg-white/5" />
+                  <div className="p-3 space-y-2">
+                    <div className="h-3.5 w-3/4 rounded bg-slate-200 dark:bg-white/10" />
+                    <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-white/5" />
+                    <div className="h-8 w-full rounded-xl bg-slate-200 dark:bg-white/10" />
                   </div>
                 </div>
               ))}
             </div>
           ) : filteredMovies.length === 0 ? (
-            <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] p-10 text-center space-y-3">
+            <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] p-10 text-center space-y-3">
               <Film className="w-10 h-10 text-slate-400 mx-auto" />
               <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                 {movies.length === 0 ? 'Channel catalog is being prepared' : 'No matching titles found'}
@@ -2663,78 +2728,110 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                     setSelectedCategory('All');
                     setTypeFilter('all');
                   }}
-                  className="px-4 py-2 rounded-xl bg-[#0088CC] text-white text-xs font-semibold"
+                  className="px-4 py-2 rounded-xl bg-[#FF2E4D] hover:bg-[#E6203E] text-white text-xs font-bold"
                 >
                   Reset Filters
                 </button>
               )}
             </div>
           ) : (
-            <div className="space-y-4">
-              {filteredMovies.map((movie, idx) => {
-                const postNum = idx + 1;
-                const matchingInFeedAd = !isVip
-                  ? activeInFeedAds.find(
-                      (a) => postNum % Math.max(1, a.inFeedInterval || 3) === 0
-                    )
-                  : null;
-                const matchingSponsor = !isVip
-                  ? activeInFeedSponsors.find(
-                      (s) => postNum % Math.max(1, s.inFeedInterval || 4) === 0
-                    )
-                  : null;
-                const matchingPromo =
-                  !isVip && activeInFeedPromos.length > 0 && postNum % 3 === 0
-                    ? activeInFeedPromos[Math.floor(idx / 3) % activeInFeedPromos.length]
-                    : null;
+            <div className="space-y-5">
+              {(() => {
+                const chunkSize = Math.max(6, dramaColCount * 2);
+                const chunks: Array<{ startIdx: number; items: Movie[] }> = [];
+                for (let start = 0; start < filteredMovies.length; start += chunkSize) {
+                  chunks.push({
+                    startIdx: start,
+                    items: filteredMovies.slice(start, start + chunkSize),
+                  });
+                }
 
-                return (
-                  <React.Fragment key={movie.id}>
-                    <MoviePostCard
-                      movie={movie}
-                      isVip={isVip}
-                      unlockedKeys={unlockedKeys}
-                      coinLabel={coinLabel}
-                      coinDiscountEvent={resolvedCoinEvent}
-                      onTriggerWatch={handleTriggerWatch}
-                      onRequestVip={() => setVipModalOpen(true)}
-                      onRequestCoinUnlock={(t) => setCoinUnlockTarget(t)}
-                    />
-                    {matchingInFeedAd && (
-                      <AdBannerCard
-                        ad={matchingInFeedAd}
-                        onClickAd={(ad) => handleTrackAdClick(ad)}
-                        onOpenVip={() => setVipModalOpen(true)}
-                      />
-                    )}
-                    {matchingSponsor && (
-                      <SponsorBannerCard
-                        sponsor={matchingSponsor}
-                        onClickSponsor={(sp) => handleTrackSponsorClick(sp)}
-                      />
-                    )}
-                    {matchingPromo && (
-                      <PromoVideoCard
-                        promo={matchingPromo}
-                        onClickPromo={(pr) => handleTrackPromoClick(pr)}
-                      />
-                    )}
-                    {(() => {
-                      const matchingDk = inFeedDistroKidCards.find(
-                        (c) => postNum % Math.max(1, c.inFeedInterval || 4) === 0
-                      );
-                      if (!matchingDk) return null;
-                      return (
-                        <DistroKidPromoCardView
-                          card={matchingDk}
-                          variant="spotlight"
-                          onClickCard={(card) => handleTrackDistroKidClick(card)}
-                        />
-                      );
-                    })()}
-                  </React.Fragment>
-                );
-              })}
+                return chunks.map((chunk, chunkIdx) => {
+                  const columns: Movie[][] = Array.from({ length: dramaColCount }, () => []);
+                  chunk.items.forEach((m, i) => {
+                    columns[i % dramaColCount].push(m);
+                  });
+
+                  const postNum = chunk.startIdx + chunk.items.length;
+                  const matchingInFeedAd =
+                    !isVip && activeInFeedAds.length > 0
+                      ? activeInFeedAds[chunkIdx % activeInFeedAds.length]
+                      : null;
+                  const matchingSponsor =
+                    !isVip && activeInFeedSponsors.length > 0 && chunkIdx % 2 === 1
+                      ? activeInFeedSponsors[Math.floor(chunkIdx / 2) % activeInFeedSponsors.length]
+                      : null;
+                  const matchingPromo =
+                    !isVip && activeInFeedPromos.length > 0 && postNum % 2 === 0
+                      ? activeInFeedPromos[chunkIdx % activeInFeedPromos.length]
+                      : null;
+                  const matchingDk =
+                    inFeedDistroKidCards.length > 0
+                      ? inFeedDistroKidCards[chunkIdx % inFeedDistroKidCards.length]
+                      : null;
+
+                  return (
+                    <React.Fragment key={`chunk-${chunk.startIdx}`}>
+                      <div
+                        className="grid gap-3 sm:gap-4 items-start"
+                        style={{
+                          gridTemplateColumns: `repeat(${dramaColCount}, minmax(0, 1fr))`,
+                        }}
+                      >
+                        {columns.map((colMovies, colIdx) => (
+                          <div key={`col-${chunk.startIdx}-${colIdx}`} className="flex flex-col gap-3 sm:gap-4 min-w-0">
+                            {colMovies.map((movie) => (
+                              <MoviePostCard
+                                key={movie.id}
+                                movie={movie}
+                                isVip={isVip}
+                                unlockedKeys={unlockedKeys}
+                                coinLabel={coinLabel}
+                                coinDiscountEvent={resolvedCoinEvent}
+                                onTriggerWatch={handleTriggerWatch}
+                                onRequestVip={() => setVipModalOpen(true)}
+                                onRequestCoinUnlock={(t) => setCoinUnlockTarget(t)}
+                                onOpenDetail={(m) => setDetailMovie(m)}
+                              />
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+
+                      {chunkIdx < chunks.length - 1 && (
+                        <>
+                          {matchingInFeedAd && (
+                            <AdBannerCard
+                              ad={matchingInFeedAd}
+                              onClickAd={(ad) => handleTrackAdClick(ad)}
+                              onOpenVip={() => setVipModalOpen(true)}
+                            />
+                          )}
+                          {matchingSponsor && (
+                            <SponsorBannerCard
+                              sponsor={matchingSponsor}
+                              onClickSponsor={(sp) => handleTrackSponsorClick(sp)}
+                            />
+                          )}
+                          {matchingPromo && (
+                            <PromoVideoCard
+                              promo={matchingPromo}
+                              onClickPromo={(pr) => handleTrackPromoClick(pr)}
+                            />
+                          )}
+                          {matchingDk && (
+                            <DistroKidPromoCardView
+                              card={matchingDk}
+                              variant="spotlight"
+                              onClickCard={(card) => handleTrackDistroKidClick(card)}
+                            />
+                          )}
+                        </>
+                      )}
+                    </React.Fragment>
+                  );
+                });
+              })()}
             </div>
           )}
 
@@ -2751,7 +2848,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               <button
                 type="button"
                 onClick={onOpenAdmin}
-                className="inline-flex items-center gap-1 text-slate-400/80 dark:text-slate-500 hover:text-[#0088CC] dark:hover:text-[#2AABEE] transition-colors"
+                className="inline-flex items-center gap-1 text-slate-400/80 dark:text-slate-500 hover:text-[#FF2E4D] transition-colors"
               >
                 <Lock className="w-3 h-3" />
                 Admin
@@ -2763,7 +2860,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
       {/* Compact Sticky Bottom Ad OR Sticky DistroKid Promo Card (Free Users Only, Dismissible) */}
       {!isVip && (stickyBottomAd || stickyBottomDistroKidCard) && !dismissedStickyAd && (
-        <div className="fixed bottom-16 left-0 right-0 z-20 px-2 py-1.5 bg-white/95 dark:bg-[#17212B]/95 backdrop-blur border-t border-slate-200 dark:border-white/10">
+        <div className="fixed bottom-16 left-0 right-0 z-20 px-2 py-1.5 bg-white/95 dark:bg-[#141821]/95 backdrop-blur border-t border-slate-200 dark:border-white/10">
           <div className="max-w-3xl mx-auto flex items-center gap-2">
             <div className="flex-1 min-w-0">
               {stickyBottomAd ? (
@@ -2800,11 +2897,11 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
           role="dialog"
           aria-label="Share Invite Friends link"
         >
-          <div className="max-w-3xl mx-auto rounded-2xl border border-slate-200 dark:border-white/15 bg-white dark:bg-[#17212B] shadow-2xl p-4 space-y-3">
+          <div className="max-w-3xl mx-auto rounded-2xl border border-slate-200 dark:border-white/15 bg-white dark:bg-[#141821] shadow-2xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Share2 className="w-4 h-4 text-[#0088CC] dark:text-[#2AABEE] shrink-0" />
+                  <Share2 className="w-4 h-4 text-[#FF2E4D] shrink-0" />
                   <span className="truncate">
                     ចែករំលែកតំណ Invite Friends
                     {referralEnabled && rewardCoins > 0 ? ` (+${rewardCoins} ${coinLabel}/ម្នាក់)` : ''}
@@ -2825,7 +2922,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                     setCopiedQuickLink(true);
                     setTimeout(() => setCopiedQuickLink(false), 1800);
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#0E1621] hover:bg-slate-200 dark:hover:bg-white/10 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#0B0D12] hover:bg-slate-200 dark:hover:bg-white/10 text-xs font-semibold text-slate-800 dark:text-slate-100"
                 >
                   {copiedQuickLink ? (
                     <Check className="w-3.5 h-3.5 text-emerald-500" />
@@ -2858,10 +2955,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         </div>
       )}
 
-      {/* Telegram-Style Bottom Action Bar: Invite Friends (+Gold Coins), Quick Share (FB/TG/WA/X), Gold Wallet & VIP */}
+      {/* Hongguo Bottom Navigation Bar */}
       <nav
         aria-label="Viewer bottom navigation"
-        className="fixed bottom-0 left-0 right-0 z-30 h-16 bg-white/95 dark:bg-[#17212B]/95 backdrop-blur-md border-t border-slate-200 dark:border-white/10"
+        className="fixed bottom-0 left-0 right-0 z-30 h-16 bg-white/95 dark:bg-[#141821]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-white/[0.08]"
       >
         <div className="max-w-3xl mx-auto h-full px-3 flex items-center justify-between gap-2">
           <button
@@ -2870,7 +2967,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               setQuickShareOpen(false);
               openWalletModal('invite');
             }}
-            className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap"
+            className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-full bg-[#FF2E4D] hover:bg-[#E6203E] text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap"
           >
             <UserPlus className="w-4 h-4 shrink-0" />
             <span className="truncate">
@@ -2884,10 +2981,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             onClick={() => setQuickShareOpen((v) => !v)}
             aria-expanded={quickShareOpen}
             title="Share to Facebook, Telegram, WhatsApp, X"
-            className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl border text-xs font-bold whitespace-nowrap transition-colors ${
+            className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-full border text-xs font-bold whitespace-nowrap transition-colors ${
               quickShareOpen
-                ? 'border-[#0088CC] bg-[#0088CC]/15 text-[#0088CC] dark:text-[#2AABEE]'
-                : 'border-slate-200 dark:border-white/15 bg-slate-100 dark:bg-[#0E1621] hover:bg-slate-200 dark:hover:bg-white/10 text-slate-800 dark:text-slate-100'
+                ? 'border-[#FF2E4D] bg-[#FF2E4D]/12 text-[#FF2E4D]'
+                : 'border-slate-200 dark:border-white/15 bg-slate-100 dark:bg-[#0B0D12] hover:bg-slate-200 dark:hover:bg-white/10 text-slate-800 dark:text-slate-100'
             }`}
           >
             <Share2 className="w-4 h-4 shrink-0" />
@@ -2900,7 +2997,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               setQuickShareOpen(false);
               openWalletModal('report');
             }}
-            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-xs font-bold whitespace-nowrap transition-colors"
+            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-xs font-bold whitespace-nowrap transition-colors"
           >
             <Coins className="w-4 h-4 text-amber-500 shrink-0" />
             <span className="font-mono">{formatCoinAmount(wallet?.balance || 0)}</span>
@@ -2913,7 +3010,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               setQuickShareOpen(false);
               setVipModalOpen(true);
             }}
-            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#0E1621] hover:bg-slate-200 dark:hover:bg-white/10 text-slate-800 dark:text-slate-100 text-xs font-semibold whitespace-nowrap transition-colors"
+            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-full border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#0B0D12] hover:bg-slate-200 dark:hover:bg-white/10 text-slate-800 dark:text-slate-100 text-xs font-semibold whitespace-nowrap transition-colors"
           >
             <Crown className="w-4 h-4 text-amber-500 shrink-0" />
             <span className="hidden sm:inline">{isVip ? 'VIP Active' : 'VIP'}</span>
@@ -3137,6 +3234,19 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         isAdmin={Boolean(adminUser)}
         deviceId={deviceId}
         onOpenVip={() => setVipModalOpen(true)}
+      />
+
+      {/* Hongguo Drama Detail & Episode Picker Drawer */}
+      <DramaDetailModal
+        movie={detailMovie}
+        isVip={isVip}
+        unlockedKeys={unlockedKeys}
+        coinLabel={coinLabel}
+        coinDiscountEvent={resolvedCoinEvent}
+        onClose={() => setDetailMovie(null)}
+        onTriggerWatch={handleTriggerWatch}
+        onRequestVip={() => setVipModalOpen(true)}
+        onRequestCoinUnlock={(t) => setCoinUnlockTarget(t)}
       />
     </div>
   );

@@ -55,7 +55,7 @@ const COOLDOWN_PRESETS = [
   { hours: 168, label: '7 ថ្ងៃ' },
 ];
 
-const PERCENT_PRESETS = [10, 20, 30, 40, 50, 70];
+const PERCENT_PRESETS = [5, 10, 15, 20, 25, 30];
 
 export const AdminCoinEventTab: React.FC<AdminCoinEventTabProps> = ({
   settings,
@@ -697,13 +697,13 @@ export const AdminCoinEventTab: React.FC<AdminCoinEventTabProps> = ({
                 {
                   id: 'recommended_auto',
                   title: 'តាមការ Recommend (Auto Random %)',
-                  desc: 'ប្រព័ន្ធជ្រើសភាគរយស្អាតៗ (20%, 25%, 30%, 40%, 50%) ដោយស្វ័យប្រវត្តិរៀងរាល់វដ្តថ្មី',
+                  desc: 'ប្រព័ន្ធជ្រើសភាគរយស្អាតៗ (10%, 15%, 20%, 25%, 30%) ដោយស្វ័យប្រវត្តិរៀងរាល់វដ្តថ្មី',
                   icon: <Sparkles className="w-4 h-4 text-amber-500" />,
                 },
                 {
                   id: 'custom_percent',
                   title: 'កំណត់ភាគរយ % ដោយសេរី',
-                  desc: 'កំណត់ភាគរយបញ្ចុះតម្លៃជាក់លាក់ពី 1% ដល់ 90%',
+                  desc: 'កំណត់ភាគរយបញ្ចុះតម្លៃជាក់លាក់ពី 1% ដល់ 30%',
                   icon: <Percent className="w-4 h-4 text-rose-500" />,
                 },
                 {
@@ -749,13 +749,13 @@ export const AdminCoinEventTab: React.FC<AdminCoinEventTabProps> = ({
                 <input
                   type="number"
                   min={5}
-                  max={80}
+                  max={30}
                   value={draft.recommendedMinPercent}
                   onChange={(e) => {
-                    const nextMin = Math.max(5, Math.min(80, Number(e.target.value) || 5));
+                    const nextMin = Math.max(5, Math.min(30, Number(e.target.value) || 5));
                     updateDraft({
                       recommendedMinPercent: nextMin,
-                      recommendedMaxPercent: Math.max(nextMin, draft.recommendedMaxPercent),
+                      recommendedMaxPercent: Math.max(nextMin, Math.min(30, draft.recommendedMaxPercent)),
                     });
                   }}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-[#17212B] text-sm font-mono font-bold"
@@ -763,17 +763,17 @@ export const AdminCoinEventTab: React.FC<AdminCoinEventTabProps> = ({
               </div>
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  បញ្ចុះច្រើនបំផុត (Max Recommended %)
+                  បញ្ចុះច្រើនបំផុត (Max Recommended % · ដល់ 30%)
                 </label>
                 <input
                   type="number"
                   min={5}
-                  max={90}
+                  max={30}
                   value={draft.recommendedMaxPercent}
                   onChange={(e) => {
                     const nextMax = Math.max(
                       draft.recommendedMinPercent,
-                      Math.min(90, Number(e.target.value) || 50)
+                      Math.min(30, Number(e.target.value) || 30)
                     );
                     updateDraft({ recommendedMaxPercent: nextMax });
                   }}
@@ -786,17 +786,17 @@ export const AdminCoinEventTab: React.FC<AdminCoinEventTabProps> = ({
           {draft.discountMode === 'custom_percent' && (
             <div className="rounded-xl bg-slate-50 dark:bg-[#0E1621] p-4 border border-slate-200 dark:border-white/10 space-y-2.5">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                ភាគរយបញ្ចុះតម្លៃ (Discount % · 1–90%)
+                ភាគរយបញ្ចុះតម្លៃ (Discount % · 1–30%)
               </label>
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="number"
                   min={1}
-                  max={90}
+                  max={30}
                   value={draft.discountPercent}
                   onChange={(e) =>
                     updateDraft({
-                      discountPercent: Math.max(1, Math.min(90, Number(e.target.value) || 10)),
+                      discountPercent: Math.max(1, Math.min(30, Number(e.target.value) || 10)),
                     })
                   }
                   className="w-28 px-3 py-2 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-[#17212B] text-sm font-mono font-bold"

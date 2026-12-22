@@ -318,7 +318,7 @@ export const VipModal: React.FC<VipModalProps> = ({
                   </p>
                 </div>
               ) : annualDiscount.status === 'upcoming' ? (
-                <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 px-3.5 py-2.5 text-[11px] text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
+                <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 px-3.5 py-2.5 text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                     បញ្ចុះតម្លៃ VIP ប្រចាំខែចុងឆ្នាំ ({formatAnnualScheduleDate(
@@ -328,8 +328,14 @@ export const VipModal: React.FC<VipModalProps> = ({
                       annualDiscount.config.eventMinute
                     )})
                   </span>
-                  <span className="font-mono font-bold text-amber-600 dark:text-amber-400 shrink-0">
-                    -{annualDiscount.discountPercent}%
+                  <span className="font-mono font-bold text-amber-600 dark:text-amber-400 shrink-0 flex items-center gap-1.5">
+                    <span className="line-through text-slate-400 font-normal">
+                      {annualDiscount.originalPrice}
+                    </span>
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      {annualDiscount.salePrice} {settings.monthlyVipCurrency || 'USD'}
+                    </span>
+                    <span>(-{annualDiscount.discountPercent}%)</span>
                   </span>
                 </div>
               ) : null}

@@ -13,6 +13,8 @@ export interface EvaluatedAnnualSubDiscount {
   endMs: number;
   discountPercent: number;
   originalPrice: number;
+  salePrice: number;
+  saleSavingsAmount: number;
   finalPrice: number;
   savingsAmount: number;
   config: AnnualSubscriptionDiscountConfig;
@@ -59,10 +61,10 @@ export function normalizeAnnualSubDiscount(
   raw?: Partial<AnnualSubscriptionDiscountConfig> | null
 ): AnnualSubscriptionDiscountConfig {
   const base = DEFAULT_ANNUAL_SUBSCRIPTION_DISCOUNT;
-  const minPct = clampInt(raw?.randomMinPercent ?? base.randomMinPercent, base.randomMinPercent, 5, 80);
+  const minPct = clampInt(raw?.randomMinPercent ?? base.randomMinPercent, base.randomMinPercent, 5, 30);
   const maxPct = Math.max(
     minPct,
-    clampInt(raw?.randomMaxPercent ?? base.randomMaxPercent, base.randomMaxPercent, 5, 90)
+    clampInt(raw?.randomMaxPercent ?? base.randomMaxPercent, base.randomMaxPercent, 5, 30)
   );
   return {
     enabled: raw?.enabled ?? base.enabled,
@@ -73,7 +75,7 @@ export function normalizeAnnualSubDiscount(
       raw?.discountMode === 'recommended_auto'
         ? raw.discountMode
         : base.discountMode,
-    customPercent: clampInt(raw?.customPercent ?? base.customPercent, base.customPercent, 1, 90),
+    customPercent: clampInt(raw?.customPercent ?? base.customPercent, base.customPercent, 1, 30),
     randomMinPercent: minPct,
     randomMaxPercent: maxPct,
     durationHours: clampInt(raw?.durationHours ?? base.durationHours, base.durationHours, 1, 744),
@@ -103,10 +105,10 @@ function buildAnnualWindow(
 
 function resolveDiscountPercentForYear(config: AnnualSubscriptionDiscountConfig, year: number): number {
   if (config.discountMode === 'custom_percent') {
-    return clampInt(config.customPercent, 35, 1, 90);
+    return clampInt(config.customPercent, 20, 1, 30);
   }
-  const minPct = Math.min(config.randomMinPercent, config.randomMaxPercent);
-  const maxPct = Math.max(config.randomMinPercent, config.randomMaxPercent);
+  const minPct = Math.min(30, Math.min(config.randomMinPercent, config.randomMaxPercent));
+  const maxPct = Math.min(30, Math.max(config.randomMinPercent, config.randomMaxPercent));
   if (minPct === maxPct) return minPct;
 
   const r = seededRandom01(year * 7919 + config.randomSeed * 31 + 17);
@@ -159,17 +161,22 @@ export function evaluateAnnualSubscriptionDiscount(
       endMs: chosen.endMs,
       discountPercent,
       originalPrice,
+      salePrice: originalPrice,
+      saleSavingsAmount: 0,
       finalPrice: originalPrice,
       savingsAmount: 0,
       config,
     };
   }
 
-  const finalPrice =
+  let salePrice =
     originalPrice > 0
       ? Math.max(0.01, Math.round(originalPrice * (1 - discountPercent / 100) * 100) / 100)
       : 0;
-  const savingsAmount = Math.max(0, Math.round((originalPrice - finalPrice) * 100) / 100);
+  if (originalPrice >= 0.05 && discountPercent > 0 && salePrice >= originalPrice) {
+    salePrice = Math.max(0.01, Math.round((originalPrice - 0.01) * 100) / 100);
+  }
+  const saleSavingsAmount = Math.max(0, Math.round((originalPrice - salePrice) * 100) / 100);
 
   return {
     status: activeWindow ? 'active' : 'upcoming',
@@ -178,8 +185,10 @@ export function evaluateAnnualSubscriptionDiscount(
     endMs: chosen.endMs,
     discountPercent,
     originalPrice,
-    finalPrice: activeWindow ? finalPrice : originalPrice,
-    savingsAmount: activeWindow ? savingsAmount : 0,
+    salePrice,
+    saleSavingsAmount,
+    finalPrice: activeWindow ? salePrice : originalPrice,
+    savingsAmount: activeWindow ? saleSavingsAmount : 0,
     config,
   };
 }

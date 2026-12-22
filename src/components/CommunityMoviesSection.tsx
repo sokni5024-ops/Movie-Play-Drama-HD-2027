@@ -181,32 +181,32 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
   return (
     <section className="space-y-4">
       {/* Header & Posting Quota Card */}
-      <div className="rounded-xl border border-[#243244] bg-[#131A24] p-4 sm:p-5">
+      <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] p-4 sm:p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-bold text-[#F3F6FA] sm:text-lg">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white sm:text-lg">
                 រឿងទូទៅ (Community Stories)
               </h2>
-              <span className="rounded bg-[#2AABEE]/15 px-2 py-0.5 text-[11px] font-semibold text-[#2AABEE]">
-                {publicPosts.length} រឿង
+              <span className="text-xs font-semibold text-[#FF2E4D]">
+                · {publicPosts.length} រឿង
               </span>
               {wallet?.shortCode && (
-                <span className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#FBBF24]">
+                <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-700 dark:text-amber-300">
                   <Hash className="h-3 w-3" />
-                  កូដរបស់អ្នក: {wallet.shortCode}
+                  #{wallet.shortCode}
                 </span>
               )}
             </div>
-            <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
+            <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
               តំបន់សម្រាប់អ្នកប្រើប្រាស់ចែករំលែកតំណ Link រឿងដោយដាច់ដោយឡែកពី Channel ផ្លូវការរបស់ Admin — មានសណ្តាប់ធ្នាប់ និងងាយស្រួលមើល។
             </p>
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <div className="rounded-lg border border-[#243244] bg-[#0D1117] px-3 py-1.5 text-xs">
-              <span className="text-[#94A3B8]">ផុសថ្ងៃនេះ: </span>
-              <span className={remainingToday > 0 ? 'font-bold text-emerald-400' : 'font-bold text-amber-400'}>
+            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] px-3 py-1.5 text-xs">
+              <span className="text-slate-500 dark:text-slate-400">ផុសថ្ងៃនេះ: </span>
+              <span className={remainingToday > 0 ? 'font-bold text-emerald-600 dark:text-emerald-400' : 'font-bold text-amber-600 dark:text-amber-400'}>
                 {usedToday} / {dailyLimit}
               </span>
             </div>
@@ -217,7 +217,7 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                 setFormError('');
                 setComposerOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#2AABEE] px-3.5 py-2 text-xs font-bold text-[#0D1117] transition hover:bg-[#38BDF8] disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF2E4D] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#E6203E] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Plus className="h-4 w-4" />
               ផុសរឿងថ្មី
@@ -226,23 +226,23 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
         </div>
 
         {/* Concise Rules Bar */}
-        <div className="mt-3.5 grid grid-cols-1 gap-2 border-t border-[#1E2836] pt-3 text-[11px] text-[#94A3B8] sm:grid-cols-3">
-          <div className="flex items-start gap-2 rounded-lg bg-[#0D1117]/70 px-2.5 py-2">
-            <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#2AABEE]" />
+        <div className="mt-3.5 grid grid-cols-1 gap-2 border-t border-slate-100 dark:border-white/[0.06] pt-3 text-[11px] text-slate-600 dark:text-slate-400 sm:grid-cols-3">
+          <div className="flex items-start gap-2 rounded-xl bg-slate-50 dark:bg-[#0B0D12] px-3 py-2">
+            <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FF2E4D]" />
             <span>
-              <strong className="text-[#E2E8F0]">ដែនកំណត់ {dailyLimit} រឿង/ថ្ងៃ</strong> · ត្រួតពិនិត្យ {reviewMinutes} នាទីមុនផ្សព្វផ្សាយ & ជូនដំណឹង Admin។
+              <strong className="text-slate-900 dark:text-slate-200">ដែនកំណត់ {dailyLimit} រឿង/ថ្ងៃ</strong> · ត្រួតពិនិត្យ {reviewMinutes} នាទីមុនផ្សព្វផ្សាយ។
             </span>
           </div>
-          <div className="flex items-start gap-2 rounded-lg bg-[#0D1117]/70 px-2.5 py-2">
-            <Megaphone className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+          <div className="flex items-start gap-2 rounded-xl bg-slate-50 dark:bg-[#0B0D12] px-3 py-2">
+            <Megaphone className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
             <span>
-              <strong className="text-[#E2E8F0]">អាចដាក់ Ads ផ្ទាល់ខ្លួន ១ Link</strong> · លោតបន្ទាប់ពី Ads Admin (Admin 1 → User 1)។
+              <strong className="text-slate-900 dark:text-slate-200">អាចដាក់ Ads ផ្ទាល់ខ្លួន ១ Link</strong> · លោតបន្ទាប់ពី Ads Admin (1 → 1)។
             </span>
           </div>
-          <div className="flex items-start gap-2 rounded-lg bg-[#0D1117]/70 px-2.5 py-2">
-            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+          <div className="flex items-start gap-2 rounded-xl bg-slate-50 dark:bg-[#0B0D12] px-3 py-2">
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" />
             <span>
-              <strong className="text-[#E2E8F0]">ហាមរឿង ឬ Ads 18+ ដាច់ខាត</strong> · ប្រព័ន្ធ Block ស្វ័យប្រវត្តិ និងរាយការណ៍ទៅ Admin ភ្លាមៗ។
+              <strong className="text-slate-900 dark:text-slate-200">ហាមរឿង ឬ Ads 18+ ដាច់ខាត</strong> · ប្រព័ន្ធ Block ស្វ័យប្រវត្តិ។
             </span>
           </div>
         </div>
@@ -250,8 +250,8 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
 
       {/* User's Own Pending / Review Status Tracker */}
       {myPendingPosts.length > 0 && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5">
-          <div className="mb-2 flex items-center gap-2 text-xs font-bold text-amber-300">
+        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/8 p-3.5">
+          <div className="mb-2 flex items-center gap-2 text-xs font-bold text-amber-700 dark:text-amber-300">
             <Clock className="h-4 w-4" />
             រឿងរបស់អ្នកដែលកំពុងរង់ចាំការត្រួតពិនិត្យ ({myPendingPosts.length})
           </div>
@@ -262,24 +262,24 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
               return (
                 <div
                   key={post.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#243244] bg-[#0D1117]/90 px-3 py-2 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D12] px-3 py-2 text-xs"
                 >
                   <div className="min-w-0">
-                    <div className="truncate font-semibold text-[#F3F6FA]">
+                    <div className="truncate font-semibold text-slate-900 dark:text-white">
                       {post.khmerTitle || post.title}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-[#94A3B8]">
+                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                       {post.category}
                       {post.userAdUrl ? ' · មានភ្ជាប់ User Ad ១' : ''}
                     </div>
                   </div>
                   {isPending ? (
-                    <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-300">
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
                       <Clock className="h-3 w-3" />
-                      កំពុងត្រួតពិនិត្យ · នៅសល់ ~{minsLeft} នាទី Auto-Approve
+                      កំពុងត្រួតពិនិត្យ · ~{minsLeft} នាទី Auto-Approve
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-2 py-1 text-[11px] font-semibold text-rose-300">
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 px-2 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300">
                       <AlertTriangle className="h-3 w-3" />
                       {post.status === 'blocked_18plus' ? 'Blocked 18+' : 'មិនត្រូវបានអនុម័ត'}
                       {post.adminNote ? ` — ${post.adminNote}` : ''}
@@ -295,19 +295,19 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
       {/* Search & Category Filter */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
             placeholder="ស្វែងរករឿងទូទៅ ឬលេខកូដអ្នកផុស (#XXXX)..."
-            className="w-full rounded-lg border border-[#243244] bg-[#131A24] py-2 pl-9 pr-3 text-xs text-[#F3F6FA] placeholder-[#64748B] focus:border-[#2AABEE] focus:outline-none"
+            className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141821] py-2 pl-10 pr-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-[#FF2E4D] focus:outline-none"
           />
         </div>
         <select
           value={selectedCategory}
           onChange={(e) => setSelectedCategory(e.target.value)}
-          className="rounded-lg border border-[#243244] bg-[#131A24] px-3 py-2 text-xs text-[#E2E8F0] focus:border-[#2AABEE] focus:outline-none"
+          className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141821] px-3 py-2 text-xs text-slate-800 dark:text-slate-200 focus:border-[#FF2E4D] focus:outline-none"
         >
           <option value="All">ប្រភេទទាំងអស់ (All)</option>
           {COMMUNITY_CATEGORIES.map((cat) => (
@@ -318,82 +318,87 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
         </select>
       </div>
 
-      {/* Approved Community Stories Grid */}
+      {/* Approved Community Stories Grid (Natural Aspect Ratio Thumbnails) */}
       {publicPosts.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[#243244] bg-[#131A24]/60 px-6 py-12 text-center">
-          <Film className="mx-auto h-9 w-9 text-[#475569]" />
-          <p className="mt-3 text-sm font-semibold text-[#E2E8F0]">
+        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/15 bg-white dark:bg-[#141821] px-6 py-12 text-center">
+          <Film className="mx-auto h-9 w-9 text-slate-400" />
+          <p className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
             មិនទាន់មានរឿងទូទៅត្រូវបានផ្សព្វផ្សាយនៅឡើយទេ
           </p>
-          <p className="mt-1 text-xs text-[#94A3B8]">
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             ចុចប៊ូតុង “ផុសរឿងថ្មី” ខាងលើដើម្បីចែករំលែកតំណរឿងរបស់អ្នក (អាចផុសបាន {dailyLimit} រឿងក្នុង១ថ្ងៃ)។
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 items-start">
           {publicPosts.map((post) => {
             const posterSrc = sanitizeImageSrc(post.thumbnail);
             return (
               <article
                 key={post.id}
-                className="flex flex-col overflow-hidden rounded-xl border border-[#243244] bg-[#131A24] transition hover:border-[#2AABEE]/50"
+                className="group flex flex-col overflow-hidden rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141821] shadow-sm transition hover:border-[#FF2E4D]/50"
               >
-                <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#0D1117]">
+                <button
+                  type="button"
+                  onClick={() => onWatchCommunityPost(post)}
+                  className="relative block w-full overflow-hidden bg-slate-100 dark:bg-[#0B0D12] text-left"
+                >
                   {posterSrc ? (
                     <img
                       src={posterSrc}
                       alt={post.title}
+                      referrerPolicy="no-referrer"
                       loading="lazy"
-                      className="h-full w-full object-cover"
+                      className="w-full h-auto block group-hover:scale-[1.02] transition-transform duration-300"
                     />
                   ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#162030] to-[#0D1117]">
-                      <Film className="h-10 w-10 text-[#334155]" />
+                    <div className="flex aspect-[3/4] w-full items-center justify-center bg-gradient-to-br from-slate-200 to-slate-300 dark:from-[#1B2230] dark:to-[#11151E]">
+                      <Film className="h-9 w-9 text-slate-400" />
                     </div>
                   )}
-                  <div className="absolute left-2.5 top-2.5 flex flex-wrap items-center gap-1.5">
-                    <span className="rounded bg-[#0D1117]/85 px-2 py-0.5 text-[10px] font-bold text-[#2AABEE] backdrop-blur-sm">
-                      {post.category}
-                    </span>
-                    <span className="inline-flex items-center gap-0.5 rounded bg-[#0D1117]/85 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#FBBF24] backdrop-blur-sm">
-                      <Hash className="h-2.5 w-2.5" />
-                      {post.authorShortCode}
+                  <div className="absolute top-2 left-2 flex items-center gap-1">
+                    <span className="rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300 backdrop-blur-sm">
+                      #{post.authorShortCode}
                     </span>
                   </div>
                   {post.userAdUrl && (
-                    <span className="absolute right-2.5 top-2.5 rounded bg-amber-500/90 px-2 py-0.5 text-[10px] font-bold text-[#0D1117]">
-                      Creator Ad
+                    <span className="absolute right-2 top-2 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                      Ad
                     </span>
                   )}
-                </div>
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent pt-6 pb-2 px-2.5 flex items-center justify-between">
+                    <span className="w-7 h-7 rounded-full bg-[#FF2E4D] text-white flex items-center justify-center shadow">
+                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                    </span>
+                    <span className="text-[10px] font-medium text-white/90 truncate ml-2">
+                      {post.category}
+                    </span>
+                  </div>
+                </button>
 
-                <div className="flex flex-1 flex-col p-3.5">
-                  <h3 className="line-clamp-1 text-sm font-bold text-[#F3F6FA]">
+                <div className="flex flex-1 flex-col p-2.5 sm:p-3 gap-1.5">
+                  <h3 className="line-clamp-2 text-[13px] sm:text-sm font-bold text-slate-900 dark:text-white leading-snug">
                     {post.khmerTitle || post.title}
                   </h3>
                   {post.khmerTitle && post.title !== post.khmerTitle && (
-                    <p className="line-clamp-1 text-xs text-[#94A3B8]">{post.title}</p>
-                  )}
-                  {post.description && (
-                    <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[#94A3B8]">
-                      {post.description}
+                    <p className="line-clamp-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      {post.title}
                     </p>
                   )}
-
-                  <div className="mt-auto pt-3">
-                    <div className="mb-2.5 flex items-center justify-end text-[11px] text-[#64748B]">
-                      <span>{formatRelativeDate(post.createdAt)}</span>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => onWatchCommunityPost(post)}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#2AABEE] px-3 py-2 text-xs font-bold text-[#0D1117] transition hover:bg-[#38BDF8]"
-                    >
-                      <Play className="h-3.5 w-3.5 fill-current" />
-                      មើលរឿង ({post.provider === 'google_drive' ? 'Google Drive' : post.provider === 'terabox' ? 'TeraBox' : 'Watch Link'})
-                    </button>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <span>{post.provider === 'google_drive' ? 'Drive' : post.provider === 'terabox' ? 'TeraBox' : 'Link'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatRelativeDate(post.createdAt)}</span>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onWatchCommunityPost(post)}
+                    className="mt-1 flex w-full min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-[#FF2E4D] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#E6203E]"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    មើលរឿង
+                  </button>
                 </div>
               </article>
             );
@@ -409,18 +414,18 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
           aria-modal="true"
           aria-label="ផុសរឿងទូទៅថ្មី"
         >
-          <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#243244] bg-[#131A24] p-5 shadow-2xl">
-            <div className="flex items-start justify-between gap-3 border-b border-[#1E2836] pb-3.5">
+          <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141821] p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-white/[0.08] pb-3.5">
               <div>
-                <h3 className="text-base font-bold text-[#F3F6FA]">ផុសរឿងទូទៅថ្មី (Post Community Story)</h3>
-                <p className="mt-0.5 text-xs text-[#94A3B8]">
-                  សល់សិទ្ធិផុសថ្ងៃនេះ: <strong className="text-emerald-400">{remainingToday}/{dailyLimit} រឿង</strong> · ត្រួតពិនិត្យ {reviewMinutes} នាទីមុនបង្ហាញជាសាធារណៈ
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">ផុសរឿងទូទៅថ្មី (Post Community Story)</h3>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  សល់សិទ្ធិផុសថ្ងៃនេះ: <strong className="text-emerald-600 dark:text-emerald-400">{remainingToday}/{dailyLimit} រឿង</strong> · ត្រួតពិនិត្យ {reviewMinutes} នាទីមុនបង្ហាញជាសាធារណៈ
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setComposerOpen(false)}
-                className="rounded-lg p-1.5 text-[#94A3B8] hover:bg-[#1E2836] hover:text-white"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -428,25 +433,25 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
 
             <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
               {liveAdultCheck.blocked && (
-                <div className="flex items-start gap-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <div className="flex items-start gap-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-800 dark:text-rose-200">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
                   <div>
-                    <div className="font-bold text-rose-300">ប្រព័ន្ធការពារ 18+ បានរកឃើញពាក្យ/តំណហាមឃាត់!</div>
+                    <div className="font-bold text-rose-700 dark:text-rose-300">ប្រព័ន្ធការពារ 18+ បានរកឃើញពាក្យ/តំណហាមឃាត់!</div>
                     <p className="mt-0.5 text-[11px]">{liveAdultCheck.reason}</p>
                   </div>
                 </div>
               )}
 
               {formError && !liveAdultCheck.blocked && (
-                <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-800 dark:text-rose-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
                   <span>{formError}</span>
                 </div>
               )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#CBD5E1]">
+                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     ចំណងជើងរឿង (Title) *
                   </label>
                   <input
@@ -455,11 +460,11 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder="ឧ. Action Hero 2026"
-                    className="w-full rounded-lg border border-[#243244] bg-[#0D1117] px-3 py-2 text-xs text-[#F3F6FA] focus:border-[#2AABEE] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-[#FF2E4D] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#CBD5E1]">
+                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     ចំណងជើងខ្មែរ (Optional)
                   </label>
                   <input
@@ -467,18 +472,18 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                     value={khmerTitle}
                     onChange={(e) => setKhmerTitle(e.target.value)}
                     placeholder="ឧ. រឿង វីរបុរសប្រយុទ្ធ"
-                    className="w-full rounded-lg border border-[#243244] bg-[#0D1117] px-3 py-2 text-xs text-[#F3F6FA] focus:border-[#2AABEE] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-[#FF2E4D] focus:outline-none"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#CBD5E1]">ប្រភេទរឿង (Category)</label>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">ប្រភេទរឿង (Category)</label>
                   <select
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
-                    className="w-full rounded-lg border border-[#243244] bg-[#0D1117] px-3 py-2 text-xs text-[#F3F6FA] focus:border-[#2AABEE] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-[#FF2E4D] focus:outline-none"
                   >
                     {COMMUNITY_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -488,7 +493,7 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#CBD5E1]">
+                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Link រូបភាព Poster (Optional)
                   </label>
                   <input
@@ -496,14 +501,14 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                     value={thumbnail}
                     onChange={(e) => setThumbnail(e.target.value)}
                     placeholder="https://.../poster.jpg"
-                    className="w-full rounded-lg border border-[#243244] bg-[#0D1117] px-3 py-2 text-xs text-[#F3F6FA] focus:border-[#2AABEE] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-[#FF2E4D] focus:outline-none"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-[#CBD5E1]">
-                  <Link2 className="h-3.5 w-3.5 text-[#2AABEE]" />
+                <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <Link2 className="h-3.5 w-3.5 text-[#FF2E4D]" />
                   តំណ Link វីដេអូរឿង (Google Drive / TeraBox / Video URL) *
                 </label>
                 <input
@@ -512,12 +517,12 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                   value={videoUrl}
                   onChange={(e) => setVideoUrl(e.target.value)}
                   placeholder="https://drive.google.com/file/d/.../view"
-                  className="w-full rounded-lg border border-[#243244] bg-[#0D1117] px-3 py-2 text-xs text-[#F3F6FA] focus:border-[#2AABEE] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-[#FF2E4D] focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-[#CBD5E1]">
+                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                   ការពិពណ៌នាខ្លី (Description · Optional)
                 </label>
                 <textarea
@@ -525,28 +530,28 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="ព័ត៌មានខ្លីៗអំពីរឿងនេះ..."
-                  className="w-full rounded-lg border border-[#243244] bg-[#0D1117] px-3 py-2 text-xs text-[#F3F6FA] focus:border-[#2AABEE] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-[#FF2E4D] focus:outline-none"
                 />
               </div>
 
               {/* Strictly 1 User Ad Link Slot */}
-              <div className="rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/5 p-3.5">
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/8 p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#FBBF24]">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 dark:text-amber-300">
                     <Megaphone className="h-3.5 w-3.5" />
                     Link Ads ផ្ទាល់ខ្លួនរបស់អ្នក (Optional · ដាក់បានតែ ១ Link ប៉ុណ្ណោះ)
                   </span>
-                  <span className="rounded bg-[#F59E0B]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#FBBF24]">
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
                     Max 1 Ad
                   </span>
                 </div>
-                <p className="mt-1 text-[11px] text-[#CBD5E1]">
+                <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
                   នៅពេលអ្នកមើលចុចមើលរឿងនេះ៖ ប្រព័ន្ធនឹងបង្ហាញ <strong>Ads របស់ Admin ១ មុន</strong> រួចបន្តលោតទៅ <strong>Ads របស់អ្នក ១</strong> មុនចូលមើលរឿង។
                 </p>
 
                 <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#CBD5E1]">
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                       ចំណងជើង Ads របស់អ្នក
                     </label>
                     <input
@@ -554,12 +559,12 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                       value={userAdTitle}
                       onChange={(e) => setUserAdTitle(e.target.value)}
                       placeholder="ឧ. គាំទ្រ Channel របស់ខ្ញុំ"
-                      className="w-full rounded-lg border border-[#243244] bg-[#0D1117] px-2.5 py-1.5 text-xs text-[#F3F6FA] focus:border-[#F59E0B] focus:outline-none"
+                      className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D12] px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-[#CBD5E1]">
-                      <ExternalLink className="h-3 w-3 text-[#F59E0B]" />
+                    <label className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      <ExternalLink className="h-3 w-3 text-amber-500" />
                       តំណ Link Ads (១ Link)
                     </label>
                     <input
@@ -567,18 +572,18 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                       value={userAdUrl}
                       onChange={(e) => setUserAdUrl(e.target.value)}
                       placeholder="https://your-ad-link.com/..."
-                      className="w-full rounded-lg border border-[#243244] bg-[#0D1117] px-2.5 py-1.5 text-xs text-[#F3F6FA] focus:border-[#F59E0B] focus:outline-none"
+                      className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D12] px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 rounded-lg bg-[#0D1117] px-3 py-2 text-[11px] text-[#94A3B8]">
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-[#0B0D12] px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
                   ស្កេន 18+ ស្វ័យប្រវត្តិ · ត្រួតពិនិត្យ {reviewMinutes} នាទី
                 </span>
-                <span className="inline-flex items-center gap-1 text-[#2AABEE]">
+                <span className="inline-flex items-center gap-1 text-[#FF2E4D] font-semibold">
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   Auto-Approve
                 </span>
@@ -588,14 +593,14 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => setComposerOpen(false)}
-                  className="rounded-lg border border-[#243244] px-4 py-2 text-xs font-semibold text-[#CBD5E1] hover:bg-[#1E2836]"
+                  className="rounded-xl border border-slate-200 dark:border-white/10 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10"
                 >
                   បោះបង់
                 </button>
                 <button
                   type="submit"
                   disabled={submitting || liveAdultCheck.blocked}
-                  className="rounded-lg bg-[#2AABEE] px-4 py-2 text-xs font-bold text-[#0D1117] transition hover:bg-[#38BDF8] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="rounded-xl bg-[#FF2E4D] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#E6203E] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {submitting ? 'កំពុងផ្ញើត្រួតពិនិត្យ...' : 'ផុសរឿងទូទៅ (Submit)'}
                 </button>

@@ -26,7 +26,9 @@ import {
 } from 'lucide-react';
 import {
   applyFraudActionAdmin,
+  autoProcessOpenFraudAlertsAdmin,
   deleteFraudAlertAdmin,
+  dismissOpenFraudAlertsBatchAdmin,
   formatRelativeDate,
   saveChannelSettings,
   updateWalletFraudRestrictionAdmin,
@@ -52,12 +54,14 @@ interface AdminAntiFraudTabProps {
   settings: ChannelSettings;
   fraudAlerts: FraudAlertItem[];
   wallets: UserWallet[];
+  onNotify?: (msg: string, tone?: 'success' | 'info' | 'error') => void;
 }
 
 export const AdminAntiFraudTab: React.FC<AdminAntiFraudTabProps> = ({
   settings,
   fraudAlerts,
   wallets,
+  onNotify,
 }) => {
   const [subView, setSubView] = useState<'alerts' | 'settings' | 'wallets'>('alerts');
   const [statusFilter, setStatusFilter] = useState<'all' | FraudAlertStatus>('open');
@@ -70,6 +74,7 @@ export const AdminAntiFraudTab: React.FC<AdminAntiFraudTabProps> = ({
   const [deductCoinsDraft, setDeductCoinsDraft] = useState(0);
   const [adminNoteDraft, setAdminNoteDraft] = useState('');
   const [processingAlertId, setProcessingAlertId] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState<'auto_warn' | 'dismiss_all' | 'toggle_auto' | null>(null);
 
   // Anti-fraud rules configuration state
   const [config, setConfig] = useState<AntiFraudConfig>({
@@ -186,6 +191,71 @@ export const AdminAntiFraudTab: React.FC<AdminAntiFraudTabProps> = ({
       setExpandedAlertId(null);
     } finally {
       setProcessingAlertId(null);
+    }
+  };
+
+  const handleToggleAutoWarnQuick = async (nextVal: boolean) => {
+    const nextCfg: AntiFraudConfig = { ...config, autoWarnOnFraud: nextVal };
+    setConfig(nextCfg);
+    setBulkBusy('toggle_auto');
+    try {
+      await saveChannelSettings({
+        ...settings,
+        antiFraudConfig: nextCfg,
+        contentProtection: protectionConfig,
+      });
+      onNotify?.(
+        nextVal
+          ? 'បានបើកប្រព័ន្ធព្រមាន User ដោយស្វ័យប្រវត្តិ (Auto-Warn Standard) រួចរាល់!'
+          : 'បានផ្អាកការព្រមានស្វ័យប្រវត្តិ (ប្តូរទៅពិនិត្យដោយដៃ)។',
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Failed to save Auto-Warn setting.', 'error');
+    } finally {
+      setBulkBusy(null);
+    }
+  };
+
+  const handleBulkAutoWarnOpen = async () => {
+    const openQueue = fraudAlerts.filter((a) => a.status === 'open');
+    if (openQueue.length === 0) return;
+    setBulkBusy('auto_warn');
+    try {
+      let totalProcessed = 0;
+      let totalWallets = 0;
+      for (let i = 0; i < openQueue.length; i += 120) {
+        const chunk = openQueue.slice(i, i + 120);
+        const res = await autoProcessOpenFraudAlertsAdmin({
+          alerts: chunk,
+          config,
+          maxBatchAlerts: 120,
+        });
+        totalProcessed += res.processedCount;
+        totalWallets += res.warnedWallets;
+      }
+      onNotify?.(
+        `បានព្រមាន User ដោយស្វ័យប្រវត្តិចំនួន ${totalProcessed} ករណី (${totalWallets} កាបូប) រួចរាល់!`,
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Auto-warn batch failed.', 'error');
+    } finally {
+      setBulkBusy(null);
+    }
+  };
+
+  const handleBulkDismissOpen = async () => {
+    const openIds = fraudAlerts.filter((a) => a.status === 'open').map((a) => a.id);
+    if (openIds.length === 0) return;
+    setBulkBusy('dismiss_all');
+    try {
+      const count = await dismissOpenFraudAlertsBatchAdmin(openIds);
+      onNotify?.(`បានសម្អាត Alerts ថ្មីចំនួន ${count} ករណីរួចរាល់!`, 'info');
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Failed to dismiss open alerts.', 'error');
+    } finally {
+      setBulkBusy(null);
     }
   };
 
@@ -390,6 +460,60 @@ export const AdminAntiFraudTab: React.FC<AdminAntiFraudTabProps> = ({
       {/* ==================== VIEW 1: LIVE FRAUD ALERTS QUEUE ==================== */}
       {subView === 'alerts' && (
         <div className="space-y-4">
+          {/* Standard Auto-Warn Control & 1-Click Batch Action Bar */}
+          <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 dark:bg-[#17212B] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <label className="inline-flex items-start gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                disabled={bulkBusy === 'toggle_auto'}
+                checked={config.autoWarnOnFraud !== false}
+                onChange={(e) => void handleToggleAutoWarnQuick(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-emerald-600 rounded"
+              />
+              <div>
+                <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <span>ប្រព័ន្ធព្រមាន User ដោយស្វ័យប្រវត្តិ (Auto-Warn Standard)</span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                      config.autoWarnOnFraud !== false
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-200 dark:bg-white/10 text-slate-500'
+                    }`}
+                  >
+                    {config.autoWarnOnFraud !== false ? 'AUTO ON ✓' : 'MANUAL'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  ពេលបើក ប្រព័ន្ធនឹងព្រមាន User &amp; បិទសិទ្ធិដោយស្វ័យប្រវត្តិភ្លាមៗ (មិនចាំបាច់ Admin ចុចព្រមានម្តងមួយៗទេ)។
+                </p>
+              </div>
+            </label>
+
+            {stats.openCount > 0 && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={bulkBusy !== null}
+                  onClick={() => void handleBulkAutoWarnOpen()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {bulkBusy === 'auto_warn'
+                    ? 'កំពុងព្រមានស្វ័យប្រវត្តិ...'
+                    : `ព្រមាន User ទាំងអស់ស្វ័យប្រវត្តិ (${stats.openCount})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy !== null}
+                  onClick={() => void handleBulkDismissOpen()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-[#0E1621] text-slate-600 dark:text-slate-300 hover:text-rose-500 text-xs font-semibold transition-colors disabled:opacity-50"
+                >
+                  {bulkBusy === 'dismiss_all' ? 'កំពុងសម្អាត...' : 'សម្អាត Alerts ថ្មី'}
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               {(
@@ -919,9 +1043,27 @@ export const AdminAntiFraudTab: React.FC<AdminAntiFraudTabProps> = ({
                 </span>
               </label>
 
-              <label className="flex flex-col justify-between gap-2 p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]">
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-emerald-500/35 bg-emerald-500/5 dark:bg-[#0E1621] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.autoWarnOnFraud !== false}
+                  onChange={(e) => setConfig({ ...config, autoWarnOnFraud: e.target.checked })}
+                  className="mt-0.5 accent-emerald-600"
+                />
+                <span>
+                  <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                    ព្រមាន User &amp; បិទសិទ្ធិដោយស្វ័យប្រវត្តិ (Auto-Warn Standard)
+                  </span>
+                  <span className="block text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    ផ្ញើការព្រមានលើកាបូប User និងរាប់ចំនួនល្មើសដោយស្វ័យប្រវត្តិ រួចបិទសិទ្ធិ Invite ស្វ័យប្រវត្តិពេលដល់កម្រិតកំណត់។
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex flex-col justify-between gap-2 p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621] sm:col-span-2">
                 <span className="font-bold text-slate-900 dark:text-white">
-                  ចំនួនព្រមានអតិបរមាមុនណែនាំឱ្យបិទសិទ្ធិ
+                  ចំនួនព្រមានអតិបរមាមុនបិទសិទ្ធិ Invite ដោយស្វ័យប្រវត្តិ (Max Warnings Before Auto-Block)
                 </span>
                 <input
                   type="number"

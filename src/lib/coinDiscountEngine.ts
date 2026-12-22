@@ -29,7 +29,7 @@ export const RECOMMENDED_EVENT_PRESETS: RecommendedEventPreset[] = [
     id: 'monthly_payday',
     nameKh: 'ប្រចាំខែ ស្តង់ដារ (Recommended)',
     nameEn: 'Monthly Auto-Cycle',
-    summaryKh: 'បញ្ចុះ 20%–50% (Random) · ដំណើរការ 3 ថ្ងៃ រៀងរាល់ខែ/ឆ្នាំបន្តបន្ទាប់ដោយស្វ័យប្រវត្តិ · រើស 3 រឿង Random',
+    summaryKh: 'បញ្ចុះ 10%–30% (Random) · ដំណើរការ 3 ថ្ងៃ រៀងរាល់ខែ/ឆ្នាំបន្តបន្ទាប់ដោយស្វ័យប្រវត្តិ · រើស 3 រឿង Random',
     patch: {
       title: 'Event បញ្ចុះតម្លៃកាក់មាសប្រចាំខែ',
       durationHours: 72,
@@ -39,15 +39,15 @@ export const RECOMMENDED_EVENT_PRESETS: RecommendedEventPreset[] = [
       autoRandomEnabled: true,
       randomPickCount: 3,
       discountMode: 'recommended_auto',
-      recommendedMinPercent: 20,
-      recommendedMaxPercent: 50,
+      recommendedMinPercent: 10,
+      recommendedMaxPercent: 30,
     },
   },
   {
     id: 'weekly_weekend',
-    nameKh: 'Flash Sale ចុងសប្តាហ៍',
+    nameKh: 'Flash Sale 20% ចុងសប្តាហ៍',
     nameEn: 'Weekly Auto-Cycle',
-    summaryKh: 'បញ្ចុះ 30% · ដំណើរការ 48 ម៉ោង រៀងរាល់សប្តាហ៍ដោយស្វ័យប្រវត្តិ · រើស 2 រឿង Random',
+    summaryKh: 'បញ្ចុះ 20% · ដំណើរការ 48 ម៉ោង រៀងរាល់សប្តាហ៍ដោយស្វ័យប្រវត្តិ · រើស 2 រឿង Random',
     patch: {
       title: 'Weekend Flash Sale កាក់មាស',
       durationHours: 48,
@@ -57,14 +57,14 @@ export const RECOMMENDED_EVENT_PRESETS: RecommendedEventPreset[] = [
       autoRandomEnabled: true,
       randomPickCount: 2,
       discountMode: 'custom_percent',
-      discountPercent: 30,
+      discountPercent: 20,
     },
   },
   {
     id: 'daily_rotation',
     nameKh: 'ប្តូររឿង Random រៀងរាល់ថ្ងៃ',
     nameEn: 'Daily 24h Non-Stop',
-    summaryKh: 'បញ្ចុះ 20%–40% (Random) · ផុតកំណត់ 24 ម៉ោង ចាប់ផ្តើមថ្មីភ្លាមៗបន្តបន្ទាប់រហូត · រើស 2 រឿង Random',
+    summaryKh: 'បញ្ចុះ 10%–25% (Random) · ផុតកំណត់ 24 ម៉ោង ចាប់ផ្តើមថ្មីភ្លាមៗបន្តបន្ទាប់រហូត · រើស 2 រឿង Random',
     patch: {
       title: 'Daily Deal បញ្ចុះតម្លៃកាក់មាសប្រចាំថ្ងៃ',
       durationHours: 24,
@@ -74,17 +74,17 @@ export const RECOMMENDED_EVENT_PRESETS: RecommendedEventPreset[] = [
       autoRandomEnabled: true,
       randomPickCount: 2,
       discountMode: 'recommended_auto',
-      recommendedMinPercent: 20,
-      recommendedMaxPercent: 40,
+      recommendedMinPercent: 10,
+      recommendedMaxPercent: 25,
     },
   },
   {
-    id: 'mega_monthly_50',
-    nameKh: 'Mega Sale 50% ប្រចាំខែ',
-    nameEn: 'Mega 50% Monthly',
-    summaryKh: 'បញ្ចុះ 50% · ដំណើរការ 5 ថ្ងៃ រៀងរាល់ខែ/ឆ្នាំ · រើស 5 រឿង Random',
+    id: 'mega_monthly_30',
+    nameKh: 'Special Sale 30% ប្រចាំខែ',
+    nameEn: 'Special 30% Monthly',
+    summaryKh: 'បញ្ចុះ 30% អតិបរមា · ដំណើរការ 5 ថ្ងៃ រៀងរាល់ខែ/ឆ្នាំ · រើស 5 រឿង Random',
     patch: {
-      title: 'Mega Sale កាក់មាស 50% OFF',
+      title: 'Special Sale កាក់មាស 30% OFF',
       durationHours: 120,
       recurrence: 'monthly_auto',
       cooldownHours: 0,
@@ -92,7 +92,7 @@ export const RECOMMENDED_EVENT_PRESETS: RecommendedEventPreset[] = [
       autoRandomEnabled: true,
       randomPickCount: 5,
       discountMode: 'custom_percent',
-      discountPercent: 50,
+      discountPercent: 30,
     },
   },
 ];
@@ -145,8 +145,8 @@ export function normalizeEventConfig(raw?: Partial<CoinDiscountEventConfig> | nu
     ...DEFAULT_COIN_DISCOUNT_EVENT,
     ...(raw || {}),
   };
-  const minRec = Math.max(5, Math.min(80, Math.floor(Number(merged.recommendedMinPercent) || 20)));
-  const maxRec = Math.max(minRec, Math.min(90, Math.floor(Number(merged.recommendedMaxPercent) || 50)));
+  const minRec = Math.max(5, Math.min(30, Math.floor(Number(merged.recommendedMinPercent) || 10)));
+  const maxRec = Math.max(minRec, Math.min(30, Math.floor(Number(merged.recommendedMaxPercent) || 30)));
   return {
     enabled: Boolean(merged.enabled),
     title: (merged.title || DEFAULT_COIN_DISCOUNT_EVENT.title).trim().slice(0, 120),
@@ -170,7 +170,7 @@ export function normalizeEventConfig(raw?: Partial<CoinDiscountEventConfig> | nu
     )
       ? merged.discountMode
       : 'recommended_auto',
-    discountPercent: Math.max(1, Math.min(90, Math.floor(Number(merged.discountPercent) || 30))),
+    discountPercent: Math.max(1, Math.min(30, Math.floor(Number(merged.discountPercent) || 20))),
     discountFixedCoins: Math.max(1, Math.min(100000, Math.floor(Number(merged.discountFixedCoins) || 5))),
     recommendedMinPercent: minRec,
     recommendedMaxPercent: maxRec,
@@ -282,7 +282,7 @@ function hashCycleSeed(baseSeed: number, cycleIndex: number, salt: number): numb
   return (h ^ (h >>> 16)) >>> 0;
 }
 
-const RECOMMENDED_DISCOUNT_TIERS = [10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 75, 80];
+const RECOMMENDED_DISCOUNT_TIERS = [5, 10, 15, 20, 25, 30];
 
 function computeCycleDiscount(
   config: CoinDiscountEventConfig,
@@ -294,12 +294,12 @@ function computeCycleDiscount(
     return { mode: 'fixed', value: val, badgeText: `-${val} ${coinLabel}` };
   }
   if (config.discountMode === 'custom_percent') {
-    const pct = Math.max(1, Math.min(90, config.discountPercent));
+    const pct = Math.max(1, Math.min(30, config.discountPercent));
     return { mode: 'percent', value: pct, badgeText: `-${pct}%` };
   }
-  // recommended_auto: deterministically pick a smart attractive discount tier for this cycle
-  const minP = config.recommendedMinPercent;
-  const maxP = Math.max(minP, config.recommendedMaxPercent);
+  // recommended_auto: deterministically pick a smart attractive discount tier <= 30% for this cycle
+  const minP = Math.min(30, config.recommendedMinPercent);
+  const maxP = Math.min(30, Math.max(minP, config.recommendedMaxPercent));
   const candidates = RECOMMENDED_DISCOUNT_TIERS.filter((t) => t >= minP && t <= maxP);
   const pool = candidates.length > 0 ? candidates : [minP];
   const rng = createSeededRng(hashCycleSeed(config.randomSeed, cycleIndex, 0x9e3779b9));
