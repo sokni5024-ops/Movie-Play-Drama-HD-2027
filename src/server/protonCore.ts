@@ -19,7 +19,9 @@ const PROTON_APP_VERSION = 'web-drive@5.2.0';
 const PROTON_TOKEN_SECRET =
   process.env.VIDEO_STREAM_SECRET && process.env.VIDEO_STREAM_SECRET.trim().length >= 16
     ? process.env.VIDEO_STREAM_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
+    : process.env.VERCEL_PROJECT_ID
+      ? `proton-stream:${process.env.VERCEL_PROJECT_ID}:${process.env.VITE_FIREBASE_PROJECT_ID || ''}`
+      : crypto.randomBytes(32).toString('hex');
 
 const PROTON_TOKEN_KEY = crypto.createHash('sha256').update(PROTON_TOKEN_SECRET).digest();
 

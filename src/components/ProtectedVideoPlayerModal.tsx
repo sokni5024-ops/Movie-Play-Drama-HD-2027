@@ -122,7 +122,11 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
         detectVideoProvider(target.backupUrl),
         { autoPlay: false }
       );
-      if (primaryInfo.mode === 'guarded_external' && backupInfo.mode !== 'guarded_external') {
+      if (
+        !primaryInfo.isProtonDrive &&
+        primaryInfo.mode === 'guarded_external' &&
+        backupInfo.mode !== 'guarded_external'
+      ) {
         preferBackup = true;
       }
     }
@@ -269,6 +273,18 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
             setProtonStreamUrl(data.streamUrl);
           } else if (data.reason === 'password_required') {
             setProtonError('តំណវីដេអូនេះជាប់ពាក្យសម្ងាត់ផ្ទាល់ខ្លួន (Password Protected)');
+          } else if (!useBackup && target.backupUrl) {
+            const backupInfo = buildProtectedEmbedInfo(
+              target.backupUrl,
+              detectVideoProvider(target.backupUrl),
+              { autoPlay: false }
+            );
+            if (backupInfo.mode !== 'guarded_external' || backupInfo.isProtonDrive) {
+              setUseBackup(true);
+              setFallbackNotice('បានប្តូរទៅ Server 2 ដោយស្វ័យប្រវត្តិ');
+              return;
+            }
+            setProtonError('មិនអាចតភ្ជាប់វីដេអូបានភ្លាមៗទេ — សូមចុចព្យាយាមម្តងទៀត');
           } else {
             setProtonError('មិនអាចតភ្ជាប់វីដេអូបានភ្លាមៗទេ — សូមចុចព្យាយាមម្តងទៀត');
           }
@@ -438,7 +454,7 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
   const isNativeStreamActive = Boolean(activeNativeVideoSrc);
   const isWaitingForDriveStream =
     (embedInfo.mode === 'iframe_drive' && drivePlayerMode === 'direct_stream' && streamLoading) ||
-    (Boolean(embedInfo.isProtonDrive) && protonLoading);
+    (Boolean(embedInfo.isProtonDrive) && !protonStreamUrl && !protonError && tokenValid && !isLocked);
   const nativeSourceKey = `${activeNativeVideoSrc}:${reloadNonce}`;
 
   return (
@@ -838,7 +854,7 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {tokenValid && !isLocked && embedInfo.mode !== 'guarded_external' && (
+            {tokenValid && !isLocked && (embedInfo.mode !== 'guarded_external' || isNativeStreamActive) && (
               <>
                 <button
                   type="button"
