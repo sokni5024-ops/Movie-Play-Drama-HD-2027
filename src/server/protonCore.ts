@@ -19,14 +19,16 @@ import {
   initProtonCrypto,
 } from './protonSdkBundle.mjs';
 
-// Fast first-frame chunk (1 MB) so playback starts quickly, then larger 3.5 MB chunks
-// (safely below Vercel Serverless 4.5 MB payload cap) for fewer round-trips.
-export const PROTON_INITIAL_CHUNK_BYTES = 1024 * 1024;
-export const PROTON_MAX_CHUNK_BYTES = Math.floor(3.5 * 1024 * 1024);
+// Continuous HTTP 206 streaming up to 16 MB per request (exempt from Vercel's 4.5 MB buffered
+// payload cap on streamed Fluid Compute responses) with 3-way parallel Proton block prefetching.
+export const PROTON_INITIAL_CHUNK_BYTES = 16 * 1024 * 1024;
+export const PROTON_MAX_CHUNK_BYTES = 16 * 1024 * 1024;
+const PROTON_PARALLEL_PREFETCH = 3;
+const PROTON_SUB_SLICE_BYTES = 256 * 1024;
 
 const SESSION_CACHE_TTL_MS = 20 * 60 * 1000;
 const SESSION_CACHE_MAX_ITEMS = 24;
-const SEGMENT_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const SEGMENT_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const SEGMENT_CACHE_TTL_MS = 10 * 60 * 1000;
 const PROTON_APP_VERSION = 'web-drive@5.2.0';
 
@@ -261,6 +263,36 @@ interface CachedByteSegment {
   expiresAt: number;
 }
 
+interface ProtonBlockDownloaderInternals {
+  apiService: {
+    getRevisionBlockToken: (
+      revisionUid: string,
+      blockIndex: number,
+      signal?: AbortSignal
+    ) => Promise<unknown>;
+  };
+  cryptoService: {
+    getRevisionKeys: (nodeKey: unknown, revision: unknown) => Promise<unknown>;
+  };
+  nodeKey: unknown;
+  revision: {
+    uid: string;
+    claimedSize?: number;
+    claimedBlockSizes?: number[];
+  };
+  getClaimedSizeInBytes: () => number | undefined;
+  downloadBlockData: (
+    blockMetadata: unknown,
+    ignoreIntegrityErrors: boolean,
+    cryptoKeys: unknown
+  ) => Promise<Uint8Array>;
+}
+
+interface CachedBlockEntry {
+  data: Uint8Array;
+  expiresAt: number;
+}
+
 export interface ProtonResolvedSession {
   key: string;
   publicClient: ProtonDrivePublicLinkClient;
@@ -275,12 +307,24 @@ export interface ProtonResolvedSession {
   warmCursor: number;
   warmBusy: boolean;
   warmSupportsSeek: boolean;
+  // Fast parallel block-downloader state (reuses revision crypto keys + 4 MiB blocks)
+  blockStatePromise: Promise<{
+    downloader: ProtonBlockDownloaderInternals;
+    cryptoKeys: unknown;
+    blockSizes: number[];
+    blockOffsets: number[];
+    totalFromBlocks: number;
+  } | null> | null;
+  blockCacheDisabled: boolean;
 }
 
 const sessionCache = new Map<string, ProtonResolvedSession>();
 const inflightResolves = new Map<string, Promise<ProtonResolvedSession>>();
 const segmentCache = new Map<string, CachedByteSegment>();
 let segmentCacheTotalBytes = 0;
+const blockCache = new Map<string, CachedBlockEntry>();
+const inflightBlocks = new Map<string, Promise<Uint8Array>>();
+let blockCacheTotalBytes = 0;
 
 function closeWarmStream(session: ProtonResolvedSession) {
   const s = session.warmSeekable;
@@ -350,12 +394,64 @@ function tryReadFromSegmentCache(
   return null;
 }
 
+function evictBlocksIfNeeded(incomingBytes = 0) {
+  const now = Date.now();
+  for (const [k, blk] of blockCache.entries()) {
+    if (now > blk.expiresAt) {
+      blockCacheTotalBytes -= blk.data.byteLength;
+      blockCache.delete(k);
+    }
+  }
+  while (blockCacheTotalBytes + incomingBytes > SEGMENT_CACHE_MAX_BYTES && blockCache.size > 0) {
+    const oldestKey = blockCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = blockCache.get(oldestKey);
+    if (oldest) blockCacheTotalBytes -= oldest.data.byteLength;
+    blockCache.delete(oldestKey);
+  }
+}
+
+function getCachedBlock(cacheKey: string): Uint8Array | null {
+  const entry = blockCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    blockCacheTotalBytes -= entry.data.byteLength;
+    blockCache.delete(cacheKey);
+    return null;
+  }
+  // Touch LRU position
+  blockCache.delete(cacheKey);
+  blockCache.set(cacheKey, entry);
+  return entry.data;
+}
+
+function storeCachedBlock(cacheKey: string, data: Uint8Array) {
+  if (data.byteLength === 0 || data.byteLength > 8 * 1024 * 1024) return;
+  const prev = blockCache.get(cacheKey);
+  if (prev) {
+    blockCacheTotalBytes -= prev.data.byteLength;
+    blockCache.delete(cacheKey);
+  }
+  evictBlocksIfNeeded(data.byteLength);
+  blockCache.set(cacheKey, {
+    data,
+    expiresAt: Date.now() + SEGMENT_CACHE_TTL_MS,
+  });
+  blockCacheTotalBytes += data.byteLength;
+}
+
 function clearSessionSegments(sessionKey: string) {
   const prefix = `${sessionKey}:`;
   for (const [k, seg] of segmentCache.entries()) {
     if (k.startsWith(prefix)) {
       segmentCacheTotalBytes -= seg.data.byteLength;
       segmentCache.delete(k);
+    }
+  }
+  for (const [k, blk] of blockCache.entries()) {
+    if (k.startsWith(prefix)) {
+      blockCacheTotalBytes -= blk.data.byteLength;
+      blockCache.delete(k);
     }
   }
 }
@@ -522,6 +618,8 @@ export async function resolveProtonShareSession(
       warmCursor: 0,
       warmBusy: false,
       warmSupportsSeek: true,
+      blockStatePromise: null,
+      blockCacheDisabled: false,
     };
 
     evictOldSessions();
@@ -678,6 +776,166 @@ export async function readProtonByteRange(
       // Ignore stream cancel errors
     }
   }
+}
+
+async function ensureParallelBlockState(session: ProtonResolvedSession) {
+  if (session.blockCacheDisabled) return null;
+  if (session.blockStatePromise) return session.blockStatePromise;
+
+  session.blockStatePromise = (async () => {
+    const rawDownloader = await session.publicClient.getFileDownloader(session.nodeUid);
+    const d = rawDownloader as unknown as Partial<ProtonBlockDownloaderInternals>;
+    const blockSizes = d.revision?.claimedBlockSizes;
+    if (
+      !d.apiService?.getRevisionBlockToken ||
+      !d.cryptoService?.getRevisionKeys ||
+      !d.downloadBlockData ||
+      !d.revision?.uid ||
+      !Array.isArray(blockSizes) ||
+      blockSizes.length === 0
+    ) {
+      session.blockCacheDisabled = true;
+      return null;
+    }
+
+    const cryptoKeys = await d.cryptoService.getRevisionKeys(d.nodeKey, d.revision);
+    const blockOffsets: number[] = [];
+    let running = 0;
+    for (const sz of blockSizes) {
+      blockOffsets.push(running);
+      running += sz;
+    }
+
+    if (running > 0 && running !== session.sizeBytes) {
+      session.sizeBytes = running;
+    }
+
+    return {
+      downloader: d as ProtonBlockDownloaderInternals,
+      cryptoKeys,
+      blockSizes,
+      blockOffsets,
+      totalFromBlocks: running,
+    };
+  })().catch(() => {
+    session.blockStatePromise = null;
+    return null;
+  });
+
+  return session.blockStatePromise;
+}
+
+function fetchProtonBlockWithCache(
+  session: ProtonResolvedSession,
+  state: NonNullable<Awaited<ReturnType<typeof ensureParallelBlockState>>>,
+  blockIndex: number
+): Promise<Uint8Array> {
+  const cacheKey = `${session.key}:blk:${blockIndex}`;
+  const cached = getCachedBlock(cacheKey);
+  if (cached) return Promise.resolve(cached);
+
+  const existing = inflightBlocks.get(cacheKey);
+  if (existing) return existing;
+
+  const p = (async () => {
+    const blockMetadata = await state.downloader.apiService.getRevisionBlockToken(
+      state.downloader.revision.uid,
+      blockIndex
+    );
+    const decrypted = await state.downloader.downloadBlockData(
+      blockMetadata,
+      true,
+      state.cryptoKeys
+    );
+    storeCachedBlock(cacheKey, decrypted);
+    return decrypted;
+  })().finally(() => {
+    inflightBlocks.delete(cacheKey);
+  });
+
+  inflightBlocks.set(cacheKey, p);
+  return p;
+}
+
+function findBlockPosition(blockOffsets: number[], blockSizes: number[], byteOffset: number) {
+  for (let i = 0; i < blockSizes.length; i++) {
+    if (byteOffset < blockOffsets[i] + blockSizes[i]) {
+      return { index: i + 1, arrayIdx: i, offsetInBlock: byteOffset - blockOffsets[i] };
+    }
+  }
+  return null;
+}
+
+/**
+ * Streams a decrypted byte range with 3-way parallel Proton block prefetching.
+ * Emits 256 KB sub-slices as soon as each block decrypts so HTML5 <video> starts playing
+ * immediately and keeps buffering non-stop without stalling between chunks.
+ */
+export async function streamProtonByteRange(
+  session: ProtonResolvedSession,
+  start: number,
+  end: number,
+  onChunk: (chunk: Uint8Array) => Promise<void> | void,
+  signal?: AbortSignal
+): Promise<number> {
+  const state = await ensureParallelBlockState(session);
+  if (!state) {
+    // Graceful fallback for legacy files without claimedBlockSizes
+    const data = await readProtonByteRange(session, start, end, signal);
+    if (!signal?.aborted && data.byteLength > 0) {
+      await onChunk(data);
+    }
+    return data.byteLength;
+  }
+
+  const maxAvailableEnd = state.totalFromBlocks > 0 ? state.totalFromBlocks - 1 : end;
+  const effectiveEnd = Math.min(end, maxAvailableEnd);
+  if (start > effectiveEnd) return 0;
+
+  const firstPos = findBlockPosition(state.blockOffsets, state.blockSizes, start);
+  const lastPos = findBlockPosition(state.blockOffsets, state.blockSizes, effectiveEnd);
+  if (!firstPos || !lastPos) return 0;
+
+  // Kick off up to PROTON_PARALLEL_PREFETCH blocks immediately in parallel!
+  const scheduled = new Map<number, Promise<Uint8Array>>();
+  const ensurePrefetched = (blkIdx: number) => {
+    if (blkIdx <= lastPos.index && !scheduled.has(blkIdx)) {
+      scheduled.set(blkIdx, fetchProtonBlockWithCache(session, state, blkIdx));
+    }
+  };
+
+  for (let b = firstPos.index; b <= Math.min(lastPos.index, firstPos.index + PROTON_PARALLEL_PREFETCH - 1); b++) {
+    ensurePrefetched(b);
+  }
+
+  let bytesSent = 0;
+  for (let b = firstPos.index; b <= lastPos.index; b++) {
+    if (signal?.aborted) break;
+    // Keep pipeline full by launching the next look-ahead block while awaiting the current one
+    ensurePrefetched(b + PROTON_PARALLEL_PREFETCH);
+
+    const blockData = await (scheduled.get(b) ?? fetchProtonBlockWithCache(session, state, b));
+    scheduled.delete(b);
+    if (signal?.aborted) break;
+
+    const arrIdx = b - 1;
+    const blockStartByte = state.blockOffsets[arrIdx];
+    const sliceStart = Math.max(0, start - blockStartByte);
+    const sliceEnd = Math.min(blockData.byteLength, effectiveEnd - blockStartByte + 1);
+    if (sliceEnd <= sliceStart) continue;
+
+    // Emit in smooth 256 KB slices so the browser video decoder starts rendering fast
+    for (let pos = sliceStart; pos < sliceEnd; pos += PROTON_SUB_SLICE_BYTES) {
+      if (signal?.aborted) break;
+      const chunk = blockData.subarray(pos, Math.min(sliceEnd, pos + PROTON_SUB_SLICE_BYTES));
+      if (chunk.byteLength > 0) {
+        await onChunk(chunk);
+        bytesSent += chunk.byteLength;
+      }
+    }
+  }
+
+  return bytesSent;
 }
 
 function concatUint8Arrays(chunks: Uint8Array[], totalLength: number): Uint8Array {

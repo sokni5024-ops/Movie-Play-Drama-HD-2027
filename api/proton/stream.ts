@@ -2,8 +2,8 @@ import {
   decryptProtonStreamToken,
   invalidateProtonSession,
   parseSafeHttpRange,
-  readProtonByteRange,
   resolveProtonShareSession,
+  streamProtonByteRange,
 } from '../../src/server/protonCore.ts';
 
 interface VercelReq {
@@ -17,10 +17,25 @@ interface VercelRes {
   setHeader: (name: string, value: string | number) => void;
   status: (code: number) => VercelRes;
   json: (data: unknown) => void;
+  write?: (chunk: Buffer | Uint8Array) => boolean;
+  flushHeaders?: () => void;
   end: (data?: Buffer | Uint8Array | string) => void;
   on?: (event: string, listener: () => void) => void;
+  once?: (event: string, listener: () => void) => void;
   writableEnded?: boolean;
   headersSent?: boolean;
+}
+
+async function writeChunkWithBackpressure(res: VercelRes, chunk: Uint8Array): Promise<void> {
+  if (!res.write || res.writableEnded) return;
+  const ok = res.write(Buffer.from(chunk));
+  if (!ok && res.once && !res.writableEnded) {
+    await new Promise<void>((resolve) => {
+      const done = () => resolve();
+      res.once?.('drain', done);
+      res.once?.('close', done);
+    });
+  }
 }
 
 export default async function handler(req: VercelReq, res: VercelRes) {
@@ -74,34 +89,66 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       return;
     }
 
-    let bytes: Uint8Array;
+    const sendHeadersIfNeeded = (activeSession: typeof session) => {
+      if (res.headersSent || clientDisconnected || res.writableEnded) return;
+      const actualSize = activeSession.sizeBytes || totalSize;
+      const clampedEnd = actualSize > 0 ? Math.min(range.end, actualSize - 1) : range.end;
+      const responseStatus = actualSize > 0 ? range.status : 200;
+      const expectedLength = actualSize > 0 ? Math.max(0, clampedEnd - range.start + 1) : 0;
+
+      res.setHeader('Content-Type', activeSession.mimeType);
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, max-age=600');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (expectedLength > 0) {
+        res.setHeader('Content-Length', expectedLength);
+      }
+      if (responseStatus === 206 && actualSize > 0) {
+        res.setHeader('Content-Range', `bytes ${range.start}-${clampedEnd}/${actualSize}`);
+      }
+      res.status(responseStatus);
+      res.flushHeaders?.();
+    };
+
+    let wroteAny = false;
+    const streamOnce = async (activeSession: typeof session) => {
+      await streamProtonByteRange(
+        activeSession,
+        range.start,
+        range.end,
+        async (chunk) => {
+          if (clientDisconnected || res.writableEnded) return;
+          if (!wroteAny) {
+            sendHeadersIfNeeded(activeSession);
+            wroteAny = true;
+          }
+          await writeChunkWithBackpressure(res, chunk);
+        },
+        controller.signal
+      );
+    };
+
     try {
-      bytes = await readProtonByteRange(session, range.start, range.end, controller.signal);
-    } catch {
+      await streamOnce(session);
+    } catch (err) {
+      if (wroteAny || clientDisconnected || controller.signal.aborted) throw err;
       invalidateProtonSession(verified.protonUrl);
       session = await resolveProtonShareSession(verified.protonUrl);
-      bytes = await readProtonByteRange(session, range.start, range.end, controller.signal);
+      await streamOnce(session);
     }
 
-    if (clientDisconnected || res.headersSent || res.writableEnded) return;
-
-    const actualEnd = range.start + Math.max(0, bytes.byteLength - 1);
-    const actualSize = session.sizeBytes || totalSize;
-    const responseStatus = actualSize > 0 && bytes.byteLength > 0 ? range.status : 200;
-
-    res.setHeader('Content-Type', session.mimeType);
-    res.setHeader('Content-Disposition', 'inline');
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'private, max-age=600');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Length', bytes.byteLength);
-    if (responseStatus === 206 && actualSize > 0 && bytes.byteLength > 0) {
-      res.setHeader('Content-Range', `bytes ${range.start}-${actualEnd}/${actualSize}`);
+    if (!clientDisconnected && !res.writableEnded) {
+      if (!res.headersSent) {
+        sendHeadersIfNeeded(session);
+      }
+      res.end();
     }
-
-    res.status(responseStatus).end(Buffer.from(bytes));
   } catch (err) {
-    if (clientDisconnected || res.headersSent || res.writableEnded || controller.signal.aborted) return;
+    if (clientDisconnected || res.headersSent || res.writableEnded || controller.signal.aborted) {
+      if (!res.writableEnded) res.end();
+      return;
+    }
     res.status(502).json({
       ok: false,
       error: err instanceof Error ? err.message : 'Unable to stream video.',

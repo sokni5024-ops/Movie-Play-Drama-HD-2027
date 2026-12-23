@@ -654,10 +654,10 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                 className="w-full h-full bg-black"
               />
 
-              {/* Subtle Buffering Indicator (positioned cleanly so it never overlaps native play icon) */}
+              {/* Subtle Buffering Indicator (positioned cleanly so it never overlaps native play icon or corner watermark) */}
               {videoBuffering && !needsManualPlay && (
-                <div className="pointer-events-none absolute bottom-14 left-1/2 -translate-x-1/2 z-10">
-                  <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-black/80 border border-white/15 text-xs font-semibold text-white shadow-lg">
+                <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-10">
+                  <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-black/75 border border-white/15 text-xs font-semibold text-white shadow-lg">
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2AABEE]" />
                     <span>កំពុងផ្ទុកវីដេអូ...</span>
                   </div>
