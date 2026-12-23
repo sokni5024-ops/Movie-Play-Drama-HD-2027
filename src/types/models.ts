@@ -1,6 +1,6 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export type VideoProvider = 'google_drive' | 'terabox' | 'external';
+export type VideoProvider = 'google_drive' | 'terabox' | 'proton_drive' | 'external';
 export type AdSizePreset = '728x90' | '300x250' | '320x50' | 'square' | 'full_width' | 'popup' | 'custom';
 export type AdPlacement = 'pre_link' | 'top_banner' | 'in_feed' | 'sticky_bottom' | 'popup';
 export type AdCssAnimation = 'none' | 'subtle_pulse' | 'float' | 'shimmer';

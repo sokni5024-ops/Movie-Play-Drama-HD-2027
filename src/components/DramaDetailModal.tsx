@@ -20,6 +20,7 @@ import {
   resolveSeriesEpisodeAccess,
 } from '../lib/deviceVip';
 import { formatRelativeDate } from '../lib/firestoreService';
+import { detectVideoProvider, getVideoProviderLabel } from '../lib/smartMovieParser';
 import { SmartImage } from './SmartImage';
 import type { Episode, Movie, WatchTarget } from '../types/models';
 
@@ -90,26 +91,27 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
       coinDiscountEvent.discountedMovieIds.has(movie.id)
   );
 
-  const providerLabel =
-    movie.provider === 'terabox'
-      ? 'TeraBox'
-      : movie.provider === 'google_drive'
-      ? 'Google Drive'
-      : 'Direct Mirror';
+  const providerLabel = getVideoProviderLabel(movie.provider || episodes[0]?.provider);
+  const backupProviderLabel = movie.backupUrl
+    ? getVideoProviderLabel(detectVideoProvider(movie.backupUrl))
+    : '';
 
   const buildMovieWatchTarget = (useBackup = false): WatchTarget => {
     const fallbackPrimary = movie.primaryUrl || episodes[0]?.primaryUrl || '';
     const fallbackBackup = movie.backupUrl || episodes[0]?.backupUrl || '';
+    const resolvedPrimary = useBackup && fallbackBackup ? fallbackBackup : fallbackPrimary;
+    const resolvedBackup = useBackup ? fallbackPrimary : fallbackBackup;
+    const detectedBackupProvider = useBackup && fallbackBackup ? detectVideoProvider(fallbackBackup) : null;
     return {
       movieId: movie.id,
       movieTitle: movie.khmerTitle ? `${movie.khmerTitle} — ${movie.title}` : movie.title,
-      primaryUrl: useBackup && fallbackBackup ? fallbackBackup : fallbackPrimary,
-      backupUrl: useBackup ? fallbackPrimary : fallbackBackup,
-      provider: useBackup
-        ? movie.provider === 'google_drive'
-          ? 'terabox'
-          : 'google_drive'
-        : movie.provider || episodes[0]?.provider || 'google_drive',
+      primaryUrl: resolvedPrimary,
+      backupUrl: resolvedBackup,
+      provider:
+        detectedBackupProvider ||
+        movie.provider ||
+        episodes[0]?.provider ||
+        detectVideoProvider(resolvedPrimary),
       isVipOnly: movie.isVipOnly,
       coinPrice: movieCoinPrice,
       originalCoinPrice: moviePricing.hasDiscount ? moviePricing.originalPrice : undefined,
@@ -412,7 +414,7 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
                         onClick={() => handleMovieClick(true)}
                         className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#0B0D12] hover:bg-slate-100 dark:hover:bg-white/10 text-slate-700 dark:text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
                       >
-                        Backup Link ({movie.provider === 'google_drive' ? 'TeraBox' : 'Google Drive'})
+                        Backup Link ({backupProviderLabel || 'Mirror'})
                       </button>
                     )}
                   </>

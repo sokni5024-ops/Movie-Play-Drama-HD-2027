@@ -625,19 +625,29 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
               </div>
               <div className="space-y-1 max-w-md">
                 <div className="text-sm sm:text-base font-bold text-white">
-                  តំណវីដេអូត្រូវបានផ្ទៀងផ្ទាត់សុវត្ថិភាពរួចរាល់ (Verified Watch Pass)
+                  {embedInfo.isProtonDrive
+                    ? 'Proton Drive ត្រូវបានផ្ទៀងផ្ទាត់សុវត្ថិភាព (E2EE Protected)'
+                    : 'តំណវីដេអូត្រូវបានផ្ទៀងផ្ទាត់សុវត្ថិភាពរួចរាល់ (Verified Watch Pass)'}
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Cloud Server នេះ ({target.provider === 'terabox' ? 'TeraBox' : 'External Stream'}) មិនអនុញ្ញាតឱ្យបង្ហាញក្នុង Frame ទេ។ សូមចុចប៊ូតុងខាងក្រោមដើម្បីបើកមើលដោយសុវត្ថិភាព (តំណមិនត្រូវបានបង្ហាញជា Raw Link ក្នុងទំព័រឡើយ)។
+                  {embedInfo.isProtonDrive
+                    ? 'Proton Drive ប្រើប្រព័ន្ធ Encrypted (E2EE) និងមិនអនុញ្ញាតឱ្យបង្ហាញក្នុង Frame ទេ។ សូមចុចប៊ូតុងខាងក្រោមដើម្បីបើកមើលវីដេអូផ្ទាល់លើ Proton Drive ដោយសុវត្ថិភាព (រក្សាទុក Key #hash ស្វ័យប្រវត្តិ)។'
+                    : `Cloud Server នេះ (${target.provider === 'terabox' ? 'TeraBox' : 'External Stream'}) មិនអនុញ្ញាតឱ្យបង្ហាញក្នុង Frame ទេ។ សូមចុចប៊ូតុងខាងក្រោមដើម្បីបើកមើលដោយសុវត្ថិភាព (តំណមិនត្រូវបានបង្ហាញជា Raw Link ក្នុងទំព័រឡើយ)។`}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={handleGuardedExternalLaunch}
-                className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-sm font-bold shadow-lg transition-colors"
+                className={`inline-flex items-center gap-2 px-5 py-3 rounded-xl text-white text-sm font-bold shadow-lg transition-colors ${
+                  embedInfo.isProtonDrive
+                    ? 'bg-[#6D4AFF] hover:bg-[#5B38E8]'
+                    : 'bg-[#0088CC] hover:bg-[#0077B3]'
+                }`}
               >
                 <ExternalLink className="w-4 h-4" />
-                បើកមើលវីដេអូឥឡូវនេះ (Secure Watch)
+                {embedInfo.isProtonDrive
+                  ? 'បើកមើលវីដេអូលើ Proton Drive'
+                  : 'បើកមើលវីដេអូឥឡូវនេះ (Secure Watch)'}
               </button>
             </div>
           )}

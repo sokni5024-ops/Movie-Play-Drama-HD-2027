@@ -65,6 +65,7 @@ import {
   type WatchPassToken,
 } from '../lib/contentProtection';
 import { auth } from '../lib/firebase';
+import { detectVideoProvider } from '../lib/smartMovieParser';
 import {
   buildChannelInviteLink,
   extractReferralCodeFromLocation,
@@ -1210,7 +1211,12 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
       const effectiveTarget: WatchTarget =
         useBackup && target.backupUrl
-          ? { ...target, primaryUrl: target.backupUrl, backupUrl: target.primaryUrl }
+          ? {
+              ...target,
+              primaryUrl: target.backupUrl,
+              backupUrl: target.primaryUrl,
+              provider: detectVideoProvider(target.backupUrl),
+            }
           : target;
 
       if (effectiveProtection.enabled && effectiveProtection.useProtectedPlayer) {

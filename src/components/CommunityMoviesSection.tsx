@@ -24,6 +24,7 @@ import {
 import { formatRelativeDate, submitCommunityPost } from '../lib/firestoreService';
 import { getTodayDateKey } from '../lib/quotaGuard';
 import { sanitizeImageSrc } from '../lib/imageUtils';
+import { getVideoProviderShortLabel } from '../lib/smartMovieParser';
 import { SmartImage } from './SmartImage';
 import type { ClientFraudProfile } from '../lib/antiFraudEngine';
 import type { ChannelSettings, CommunityPost, UserWallet } from '../types/models';
@@ -385,7 +386,7 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
                     {post.khmerTitle && post.title !== post.khmerTitle ? post.title : '\u00A0'}
                   </p>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 whitespace-nowrap overflow-hidden mt-auto pt-0.5">
-                    <span>{post.provider === 'google_drive' ? 'Drive' : post.provider === 'terabox' ? 'TeraBox' : 'Link'}</span>
+                    <span>{getVideoProviderShortLabel(post.provider)}</span>
                     <span aria-hidden="true">·</span>
                     <span>{formatRelativeDate(post.createdAt)}</span>
                   </div>
@@ -508,14 +509,14 @@ export const CommunityMoviesSection: React.FC<CommunityMoviesSectionProps> = ({
               <div>
                 <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
                   <Link2 className="h-3.5 w-3.5 text-[#FF2E4D]" />
-                  តំណ Link វីដេអូរឿង (Google Drive / TeraBox / Video URL) *
+                  តំណ Link វីដេអូរឿង (Google Drive / TeraBox / Proton Drive / Video URL) *
                 </label>
                 <input
                   type="url"
                   required
                   value={videoUrl}
                   onChange={(e) => setVideoUrl(e.target.value)}
-                  placeholder="https://drive.google.com/file/d/.../view"
+                  placeholder="https://drive.google.com/... ឬ https://drive.proton.me/urls/..."
                   className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-[#FF2E4D] focus:outline-none"
                 />
               </div>

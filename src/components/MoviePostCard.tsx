@@ -20,6 +20,7 @@ import {
   resolveSeriesEpisodeAccess,
 } from '../lib/deviceVip';
 import { formatRelativeDate } from '../lib/firestoreService';
+import { detectVideoProvider } from '../lib/smartMovieParser';
 import { SmartImage } from './SmartImage';
 import type { Episode, Movie, WatchTarget } from '../types/models';
 
@@ -97,11 +98,10 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
       movieTitle: movie.khmerTitle ? `${movie.khmerTitle} — ${movie.title}` : movie.title,
       primaryUrl: useBackup && fallbackBackup ? fallbackBackup : fallbackPrimary,
       backupUrl: useBackup ? fallbackPrimary : fallbackBackup,
-      provider: useBackup
-        ? movie.provider === 'google_drive'
-          ? 'terabox'
-          : 'google_drive'
-        : movie.provider || episodes[0]?.provider || 'google_drive',
+      provider:
+        useBackup && fallbackBackup
+          ? detectVideoProvider(fallbackBackup)
+          : movie.provider || episodes[0]?.provider || detectVideoProvider(fallbackPrimary),
       isVipOnly: movie.isVipOnly,
       coinPrice: movieCoinPrice,
       originalCoinPrice: moviePricing.hasDiscount ? moviePricing.originalPrice : undefined,

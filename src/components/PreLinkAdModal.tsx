@@ -29,6 +29,7 @@ import {
   type WatchPassToken,
 } from '../lib/contentProtection';
 import { sanitizeExternalUrl } from '../lib/imageUtils';
+import { getVideoProviderLabel } from '../lib/smartMovieParser';
 import { AdBannerCard, isItemScheduledNow, PromoVideoCard, SponsorBannerCard } from './AdCreativeSlot';
 import { DistroKidPromoCardView } from './DistroKidPromoCards';
 import { HumanVerifyGuideCard } from './HumanVerifyGuideCard';
@@ -844,12 +845,7 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
 
   if (!target) return null;
 
-  const providerLabel =
-    target.provider === 'google_drive'
-      ? 'Google Drive'
-      : target.provider === 'terabox'
-      ? 'TeraBox'
-      : 'External Mirror';
+  const providerLabel = getVideoProviderLabel(target.provider);
 
   const step1ProgressPct =
     durations.step1Seconds > 0
@@ -1092,7 +1088,7 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                   {settings.channelName}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-                  Support the channel by upgrading to Daily or Monthly VIP for instant direct Google Drive &amp; TeraBox links with zero countdown.
+                  Support the channel by upgrading to Daily or Monthly VIP for instant direct Google Drive, TeraBox &amp; Proton Drive links with zero countdown.
                 </p>
               </div>
             )}
@@ -1517,7 +1513,7 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                         ចង់មើលរឿងភ្លាមៗ គ្មានផ្ទាំង Ads?
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
-                        VIP Member ចុចភ្លាមចូល Google Drive / TeraBox ភ្លាម មិនបាច់រង់ចាំនាទី!
+                        VIP Member ចុចភ្លាមចូល Google Drive / TeraBox / Proton Drive ភ្លាម មិនបាច់រង់ចាំនាទី!
                       </div>
                     </div>
                   </div>

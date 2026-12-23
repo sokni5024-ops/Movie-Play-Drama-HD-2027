@@ -47,10 +47,59 @@ export function normalizeKhmerDigits(text: string): string {
   return text.replace(/[០-៩]/g, (ch) => KHMER_DIGITS[ch] ?? ch);
 }
 
+export function isProtonDriveUrl(url: string): boolean {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'drive.proton.me' || host.endsWith('.drive.proton.me')) return true;
+    if (
+      (host === 'proton.me' || host === 'www.proton.me') &&
+      /^\/drive(\/|$)/i.test(parsed.pathname)
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return /^https?:\/\/(www\.)?(drive\.proton\.me\/|proton\.me\/drive\/)/i.test(trimmed);
+  }
+}
+
+export function getVideoProviderLabel(provider?: VideoProvider): string {
+  switch (provider) {
+    case 'google_drive':
+      return 'Google Drive';
+    case 'terabox':
+      return 'TeraBox';
+    case 'proton_drive':
+      return 'Proton Drive';
+    default:
+      return 'External';
+  }
+}
+
+export function getVideoProviderShortLabel(provider?: VideoProvider): string {
+  switch (provider) {
+    case 'google_drive':
+      return 'Drive';
+    case 'terabox':
+      return 'TeraBox';
+    case 'proton_drive':
+      return 'Proton';
+    default:
+      return 'Link';
+  }
+}
+
 export function detectVideoProvider(url: string): VideoProvider {
   const lower = url.toLowerCase();
   if (lower.includes('drive.google.com') || lower.includes('docs.google.com')) {
     return 'google_drive';
+  }
+  if (isProtonDriveUrl(url)) {
+    return 'proton_drive';
   }
   if (
     lower.includes('terabox.com') ||
@@ -370,7 +419,7 @@ export function parseSmartMoviePaste(rawText: string): SmartMovieParseResult {
         videoCount: episodes.length,
         thumbnailFound: Boolean(thumbnail),
         source: 'paste',
-        providerLabel: mainProvider === 'google_drive' ? 'Google Drive' : mainProvider === 'terabox' ? 'TeraBox' : 'External',
+        providerLabel: getVideoProviderLabel(mainProvider),
       },
     };
   }
@@ -394,7 +443,7 @@ export function parseSmartMoviePaste(rawText: string): SmartMovieParseResult {
       videoCount: single ? 1 : 0,
       thumbnailFound: Boolean(thumbnail),
       source: 'paste',
-      providerLabel: provider === 'google_drive' ? 'Google Drive' : provider === 'terabox' ? 'TeraBox' : 'External',
+      providerLabel: getVideoProviderLabel(provider),
     },
   };
 }

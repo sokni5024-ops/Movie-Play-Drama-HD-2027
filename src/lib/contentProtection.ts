@@ -19,6 +19,7 @@ export interface ProtectedEmbedInfo {
   mode: 'iframe_drive' | 'iframe_embed' | 'native_video' | 'guarded_external';
   src: string;
   isGoogleDrive: boolean;
+  isProtonDrive?: boolean;
   driveFileId?: string;
 }
 
@@ -159,6 +160,21 @@ export function buildProtectedEmbedInfo(
         mode: 'native_video',
         src: parsed.toString(),
         isGoogleDrive: false,
+      };
+    }
+
+    // Proton Drive share links (end-to-end encrypted + X-Frame-Options blocked) -> guarded external viewer (preserves #key fragment)
+    if (
+      provider === 'proton_drive' ||
+      host === 'drive.proton.me' ||
+      host.endsWith('.drive.proton.me') ||
+      ((host === 'proton.me' || host === 'www.proton.me') && /^\/drive(\/|$)/i.test(parsed.pathname))
+    ) {
+      return {
+        mode: 'guarded_external',
+        src: parsed.toString(),
+        isGoogleDrive: false,
+        isProtonDrive: true,
       };
     }
 

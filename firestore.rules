@@ -516,7 +516,7 @@ service cloud.firestore {
         && data.isPinned is bool
         && isOptionalString(data, 'primaryUrl', 1000)
         && isOptionalString(data, 'backupUrl', 1000)
-        && (!('provider' in data) || data.provider in ['google_drive', 'terabox', 'external'])
+        && (!('provider' in data) || data.provider in ['google_drive', 'terabox', 'proton_drive', 'external'])
         && (!('episodes' in data) || (data.episodes is list && data.episodes.size() <= 500 && (data.episodes.size() == 0 || data.episodes[0] is map)))
         && data.views is number && data.views >= 0 && data.views <= 1000000000
         && data.createdAt is timestamp
@@ -851,7 +851,7 @@ service cloud.firestore {
         && isOptionalString(data, 'thumbnail', 450000)
         && isValidString(data.category, 1, 60)
         && isValidString(data.videoUrl, 8, 1000)
-        && data.provider in ['google_drive', 'terabox', 'external']
+        && data.provider in ['google_drive', 'terabox', 'proton_drive', 'external']
         && isOptionalString(data, 'userAdUrl', 1000)
         && isOptionalString(data, 'userAdTitle', 140)
         && data.userAdClicks is number && data.userAdClicks >= 0 && data.userAdClicks <= 1000000000

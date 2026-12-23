@@ -2899,6 +2899,19 @@ export const subscribeCommunityPosts = (
 function detectVideoProviderFromUrl(url: string): VideoProvider {
   const lower = url.toLowerCase();
   if (lower.includes('drive.google.com') || lower.includes('docs.google.com')) return 'google_drive';
+  try {
+    const parsed = new URL(url.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'drive.proton.me' ||
+      host.endsWith('.drive.proton.me') ||
+      ((host === 'proton.me' || host === 'www.proton.me') && /^\/drive(\/|$)/i.test(parsed.pathname))
+    ) {
+      return 'proton_drive';
+    }
+  } catch {
+    if (lower.includes('drive.proton.me/') || lower.includes('proton.me/drive/')) return 'proton_drive';
+  }
   if (lower.includes('terabox') || lower.includes('1024tera') || lower.includes('4funbox')) return 'terabox';
   return 'external';
 }

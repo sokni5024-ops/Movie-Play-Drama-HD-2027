@@ -17,6 +17,7 @@ import {
 import { createAnnouncement, deleteMovie, upsertMovie } from '../../lib/firestoreService';
 import { extractEpisodeSortNumber, generateDocumentId } from '../../lib/deviceVip';
 import {
+  detectVideoProvider,
   parseSmartMoviePaste,
   scanCloudFolderForMovie,
   type SmartMovieParseResult,
@@ -324,7 +325,7 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
           message:
             editing.description.slice(0, 180) ||
             (isNew
-              ? `មានរឿងថ្មី (${editing.quality}) តាម Google Drive & TeraBox — ចុចមើលឥឡូវនេះ!`
+              ? `មានរឿងថ្មី (${editing.quality}) តាម Google Drive, TeraBox & Proton Drive — ចុចមើលឥឡូវនេះ!`
               : `Admin បាន Update ទិន្នន័យរឿង "${displayTitle}" (${editing.quality}) រួចរាល់ — ចុចមើលឥឡូវនេះ!`),
           kind: annKind,
           movieId: savedId,
@@ -467,13 +468,13 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
             {smartMode === 'paste' ? (
               <div className="space-y-2.5">
                 <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Paste ចំណងជើងខ្មែរ/អង់គ្លេស + តំណ Thumbnail + តំណវីដេអូមិនកំណត់ចំនួនក្នុងប្រអប់តែមួយ។ ប្រព័ន្ធនឹងបំបែក Title ខ្មែរ/អង់គ្លេស ចាប់ Thumbnail និងបើមានវីដេអូចាប់ពី ២ ឡើងទៅ នឹង Add Episode &amp; ដាក់លេខភាគឱ្យស្វ័យប្រវត្តិ!
+                  Paste ចំណងជើងខ្មែរ/អង់គ្លេស + តំណ Thumbnail + តំណវីដេអូ (Google Drive / TeraBox / Proton Drive) មិនកំណត់ចំនួនក្នុងប្រអប់តែមួយ។ ប្រព័ន្ធនឹងបំបែក Title ខ្មែរ/អង់គ្លេស ចាប់ Thumbnail និងបើមានវីដេអូចាប់ពី ២ ឡើងទៅ នឹង Add Episode &amp; ដាក់លេខភាគឱ្យស្វ័យប្រវត្តិ!
                 </p>
                 <textarea
                   rows={4}
                   value={smartPasteText}
                   onChange={(e) => setSmartPasteText(e.target.value)}
-                  placeholder={`ឧទាហរណ៍:\nផ្កាឈូកមាស - The Golden Lotus (2026) 1080p\nThumbnail: https://drive.google.com/file/d/xxxx/view\nភាគ ១ https://drive.google.com/file/d/ep1/view\nភាគ ២ https://drive.google.com/file/d/ep2/view`}
+                  placeholder={`ឧទាហរណ៍:\nផ្កាឈូកមាស - The Golden Lotus (2026) 1080p\nThumbnail: https://drive.google.com/file/d/xxxx/view\nភាគ ១ https://drive.google.com/file/d/ep1/view\nភាគ ២ https://drive.proton.me/urls/XXXX#YYYY`}
                   className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B] text-slate-900 dark:text-slate-100"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -689,30 +690,39 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
               >
                 <option value="google_drive">Google Drive</option>
                 <option value="terabox">TeraBox</option>
+                <option value="proton_drive">Proton Drive</option>
                 <option value="external">Other External Link</option>
               </select>
             </div>
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                Primary Video Link (រឿងដុំ ឬ ភាគទី 1 Free)
+                Primary Video Link (Drive / TeraBox / Proton Drive)
               </label>
               <input
                 type="url"
                 value={editing.primaryUrl}
-                onChange={(e) => setEditing({ ...editing, primaryUrl: e.target.value })}
-                placeholder="https://drive.google.com/file/d/..."
+                onChange={(e) => {
+                  const nextUrl = e.target.value;
+                  const detected = detectVideoProvider(nextUrl);
+                  setEditing({
+                    ...editing,
+                    primaryUrl: nextUrl,
+                    provider: detected !== 'external' ? detected : editing.provider,
+                  });
+                }}
+                placeholder="https://drive.google.com/... ឬ https://drive.proton.me/urls/..."
                 className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
               />
             </div>
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                Backup Link (TeraBox / Google Drive)
+                Backup Link (TeraBox / Proton Drive / Drive)
               </label>
               <input
                 type="url"
                 value={editing.backupUrl}
                 onChange={(e) => setEditing({ ...editing, backupUrl: e.target.value })}
-                placeholder="https://terabox.com/s/..."
+                placeholder="https://terabox.com/s/... ឬ https://drive.proton.me/urls/..."
                 className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0E1621]"
               />
             </div>
@@ -971,6 +981,7 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
                   >
                     <option value="google_drive">Google Drive</option>
                     <option value="terabox">TeraBox</option>
+                    <option value="proton_drive">Proton Drive</option>
                     <option value="external">External</option>
                   </select>
                 </div>
@@ -978,8 +989,15 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
                   <input
                     type="url"
                     value={ep.primaryUrl}
-                    onChange={(e) => updateEpisode(idx, { primaryUrl: e.target.value })}
-                    placeholder="Primary Link (Google Drive / TeraBox)"
+                    onChange={(e) => {
+                      const nextUrl = e.target.value;
+                      const detected = detectVideoProvider(nextUrl);
+                      updateEpisode(idx, {
+                        primaryUrl: nextUrl,
+                        ...(detected !== 'external' ? { provider: detected } : {}),
+                      });
+                    }}
+                    placeholder="Primary Link (Drive / TeraBox / Proton Drive)"
                     className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17212B]"
                   />
                   <input
