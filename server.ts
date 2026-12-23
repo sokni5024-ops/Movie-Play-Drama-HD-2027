@@ -8,6 +8,15 @@ import {
   resolveDouyinOrTikTokUrl,
 } from './src/server/downloaderCore.ts';
 import { fetchFreeTtsAudio, translateTextLines } from './src/server/translateCore.ts';
+import {
+  decryptProtonStreamToken,
+  encryptProtonStreamToken,
+  invalidateProtonSession,
+  normalizeAndValidateProtonShareUrl,
+  parseSafeHttpRange,
+  readProtonByteRange,
+  resolveProtonShareSession,
+} from './src/server/protonCore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1081,6 +1090,114 @@ async function startServer() {
       }
       const message = err instanceof Error ? err.message : 'Unable to stream video.';
       res.status(502).json({ ok: false, error: message });
+    }
+  });
+
+  app.use('/api/proton/session', express.json({ limit: '16kb' }));
+
+  // Mint encrypted short-lived token & pre-authenticate Proton Drive public share link anonymously
+  app.post('/api/proton/session', async (req, res) => {
+    const rawUrl = typeof req.body?.protonUrl === 'string' ? req.body.protonUrl.trim() : '';
+    const validUrl = normalizeAndValidateProtonShareUrl(rawUrl);
+    if (!validUrl) {
+      res.status(400).json({ ok: false, reason: 'invalid_url', error: 'Invalid Proton Drive share link.' });
+      return;
+    }
+
+    try {
+      const session = await resolveProtonShareSession(validUrl);
+      const token = encryptProtonStreamToken(validUrl);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        mimeType: session.mimeType,
+        sizeBytes: session.sizeBytes,
+        streamUrl: `/api/proton/stream?t=${encodeURIComponent(token)}`,
+      });
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      const message = err instanceof Error ? err.message : 'Unable to prepare Proton Drive stream.';
+      console.warn('[proton/session] failed:', message);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(code === 'password_required' ? 401 : 422).json({
+        ok: false,
+        reason: code === 'password_required' ? 'password_required' : 'upstream_error',
+        error: message,
+      });
+    }
+  });
+
+  // HTTP Range-capable decrypted Proton Drive stream proxy (enables inline Auto-Play + Seeking)
+  app.get('/api/proton/stream', async (req, res) => {
+    const token = typeof req.query.t === 'string' ? req.query.t : '';
+    const verified = decryptProtonStreamToken(token);
+    if (!verified) {
+      res.status(403).json({ ok: false, error: 'Expired or invalid video stream token.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    let clientDisconnected = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+        controller.abort();
+      }
+    });
+
+    try {
+      let session = await resolveProtonShareSession(verified.protonUrl);
+      const totalSize = session.sizeBytes;
+      const rawRange = typeof req.headers.range === 'string' ? req.headers.range.trim() : undefined;
+      const range = parseSafeHttpRange(rawRange, totalSize);
+      if ('invalid' in range) {
+        res.setHeader('Content-Range', `bytes */${totalSize}`);
+        res.status(416).end();
+        return;
+      }
+
+      if (req.method === 'HEAD') {
+        res.setHeader('Content-Type', session.mimeType);
+        res.setHeader('Accept-Ranges', 'bytes');
+        if (totalSize > 0) res.setHeader('Content-Length', String(totalSize));
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.status(200).end();
+        return;
+      }
+
+      let bytes: Uint8Array;
+      try {
+        bytes = await readProtonByteRange(session, range.start, range.end, controller.signal);
+      } catch {
+        invalidateProtonSession(verified.protonUrl);
+        session = await resolveProtonShareSession(verified.protonUrl);
+        bytes = await readProtonByteRange(session, range.start, range.end, controller.signal);
+      }
+
+      if (clientDisconnected || res.headersSent || res.writableEnded) return;
+
+      const actualEnd = range.start + Math.max(0, bytes.byteLength - 1);
+      const actualSize = session.sizeBytes || totalSize;
+      const responseStatus = actualSize > 0 && bytes.byteLength > 0 ? range.status : 200;
+
+      res.setHeader('Content-Type', session.mimeType);
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Length', String(bytes.byteLength));
+      if (responseStatus === 206 && actualSize > 0 && bytes.byteLength > 0) {
+        res.setHeader('Content-Range', `bytes ${range.start}-${actualEnd}/${actualSize}`);
+      }
+      res.status(responseStatus).end(Buffer.from(bytes));
+    } catch (err) {
+      if (clientDisconnected || res.headersSent || res.writableEnded) return;
+      console.warn('[proton/stream] failed:', err instanceof Error ? err.message : err);
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to stream video.',
+      });
     }
   });
 

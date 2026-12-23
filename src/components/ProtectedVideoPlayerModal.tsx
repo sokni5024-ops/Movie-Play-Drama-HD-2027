@@ -82,6 +82,12 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
   const [streamLoading, setStreamLoading] = useState(false);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
+  // Proton Drive Direct HTML5 Auto-Play decrypted stream state
+  const [protonStreamUrl, setProtonStreamUrl] = useState<string | null>(null);
+  const [protonLoading, setProtonLoading] = useState(false);
+  const [protonError, setProtonError] = useState<string | null>(null);
+  const protonRetriedRef = useRef(false);
+
   // Native HTML5 <video> Auto-Play state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const attemptedAutoPlayKeyRef = useRef<string>('');
@@ -126,6 +132,10 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
     setReloadNonce(0);
     setDrivePlayerMode('direct_stream');
     setDriveStreamUrl(null);
+    setProtonStreamUrl(null);
+    setProtonLoading(false);
+    setProtonError(null);
+    protonRetriedRef.current = false;
     setFallbackNotice(null);
     setIsPlaying(false);
     setMutedByAutoplay(false);
@@ -224,6 +234,59 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
     return () => controller.abort();
   }, [open, target, tokenValid, isLocked, embedInfo.driveFileId, drivePlayerMode, reloadNonce]);
 
+  // Request decrypted short-lived Range stream URL for Proton Drive links (plays directly inline with Auto-Play!)
+  useEffect(() => {
+    if (!open || !target || !tokenValid || isLocked || !embedInfo.isProtonDrive || !activeRawUrl) {
+      return;
+    }
+
+    const controller = new AbortController();
+    setProtonLoading(true);
+    setProtonStreamUrl(null);
+    setProtonError(null);
+    setFallbackNotice(null);
+    setIsPlaying(false);
+    setMutedByAutoplay(false);
+    setNeedsManualPlay(false);
+    attemptedAutoPlayKeyRef.current = '';
+
+    void (async () => {
+      try {
+        const res = await fetch('/api/proton/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ protonUrl: activeRawUrl }),
+          signal: controller.signal,
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          streamUrl?: string;
+          reason?: string;
+          error?: string;
+        };
+        if (!controller.signal.aborted) {
+          if (res.ok && data.ok && data.streamUrl) {
+            setProtonStreamUrl(data.streamUrl);
+          } else if (data.reason === 'password_required') {
+            setProtonError('តំណវីដេអូនេះជាប់ពាក្យសម្ងាត់ផ្ទាល់ខ្លួន (Password Protected)');
+          } else {
+            setProtonError('មិនអាចតភ្ជាប់វីដេអូបានភ្លាមៗទេ — សូមចុចព្យាយាមម្តងទៀត');
+          }
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setProtonError('មិនអាចតភ្ជាប់វីដេអូបានភ្លាមៗទេ — សូមចុចព្យាយាមម្តងទៀត');
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setProtonLoading(false);
+        }
+      }
+    })();
+
+    return () => controller.abort();
+  }, [open, target, tokenValid, isLocked, embedInfo.isProtonDrive, activeRawUrl, reloadNonce]);
+
   useEffect(() => {
     if (open && target && !tokenValid) {
       onViolation({
@@ -281,8 +344,11 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
     if (embedInfo.mode === 'iframe_drive' && drivePlayerMode === 'direct_stream') {
       return driveStreamUrl || '';
     }
+    if (embedInfo.isProtonDrive) {
+      return protonStreamUrl || '';
+    }
     return '';
-  }, [embedInfo.mode, embedInfo.src, drivePlayerMode, driveStreamUrl]);
+  }, [embedInfo.mode, embedInfo.src, embedInfo.isProtonDrive, drivePlayerMode, driveStreamUrl, protonStreamUrl]);
 
   const attemptAutoPlay = useCallback(
     async (videoEl: HTMLVideoElement | null, sourceKey: string) => {
@@ -371,7 +437,8 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
 
   const isNativeStreamActive = Boolean(activeNativeVideoSrc);
   const isWaitingForDriveStream =
-    embedInfo.mode === 'iframe_drive' && drivePlayerMode === 'direct_stream' && streamLoading;
+    (embedInfo.mode === 'iframe_drive' && drivePlayerMode === 'direct_stream' && streamLoading) ||
+    (Boolean(embedInfo.isProtonDrive) && protonLoading);
   const nativeSourceKey = `${activeNativeVideoSrc}:${reloadNonce}`;
 
   return (
@@ -555,6 +622,12 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                   if (embedInfo.isGoogleDrive && drivePlayerMode === 'direct_stream') {
                     setDrivePlayerMode('drive_embed');
                     setFallbackNotice('បានប្តូរទៅ Drive Player ដោយស្វ័យប្រវត្តិ');
+                  } else if (embedInfo.isProtonDrive && !protonRetriedRef.current) {
+                    protonRetriedRef.current = true;
+                    setReloadNonce((n) => n + 1);
+                  } else if (embedInfo.isProtonDrive) {
+                    setProtonStreamUrl(null);
+                    setProtonError('ការតភ្ជាប់វីដេអូត្រូវបានកាត់ផ្តាច់ — សូមចុចផ្ទុកឡើងវិញ');
                   } else {
                     setNeedsManualPlay(true);
                   }
@@ -641,6 +714,38 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                 </div>
               )}
             </>
+          ) : embedInfo.isProtonDrive && protonError ? (
+            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-[#132030] to-[#0B1018] space-y-3">
+              <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-300 flex items-center justify-center">
+                <RefreshCw className="w-6 h-6" />
+              </div>
+              <p className="text-xs sm:text-sm font-semibold text-white max-w-md leading-relaxed">
+                {protonError}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    protonRetriedRef.current = false;
+                    setReloadNonce((n) => n + 1);
+                  }}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0088CC] hover:bg-[#0077B3] text-white text-xs font-bold shadow-lg transition-colors"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  ព្យាយាមម្តងទៀត
+                </button>
+                {showDirectWatchButtons && (
+                  <button
+                    type="button"
+                    onClick={handleGuardedExternalLaunch}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-semibold transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    បើកមើលវីដេអូផ្ទាល់
+                  </button>
+                )}
+              </div>
+            </div>
           ) : showDirectWatchButtons ? (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-[#132030] to-[#0B1018] space-y-4">
               <div className="w-14 h-14 rounded-2xl bg-[#2AABEE]/20 border border-[#2AABEE]/40 text-[#2AABEE] flex items-center justify-center">
