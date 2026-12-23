@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { createAnnouncement, deleteMovie, upsertMovie } from '../../lib/firestoreService';
-import { generateDocumentId } from '../../lib/deviceVip';
+import { extractEpisodeSortNumber, generateDocumentId } from '../../lib/deviceVip';
 import {
   parseSmartMoviePaste,
   scanCloudFolderForMovie,
@@ -340,6 +340,21 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
 
   const handleQuickToggle = async (m: Movie, field: 'isPinned' | 'isVipOnly') => {
     try {
+      const existingEps = m.episodes || [];
+      const hasAnyLockedEp = existingEps.some((ep) => Boolean(ep.isVipOnly));
+      const currentlyVip = Boolean(m.isVipOnly || hasAnyLockedEp);
+      const nextVip = field === 'isVipOnly' ? !currentlyVip : m.isVipOnly;
+      const nextEpisodes =
+        field === 'isVipOnly'
+          ? nextVip
+            ? existingEps.map((ep, idx) => ({
+                ...ep,
+                // Keep Ep 1 Free if series has multiple episodes; lock Ep 2+
+                isVipOnly: idx === 0 && existingEps.length > 1 ? false : true,
+              }))
+            : existingEps.map((ep) => ({ ...ep, isVipOnly: false }))
+          : existingEps;
+
       await upsertMovie(
         {
           id: m.id,
@@ -352,13 +367,13 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
           tags: m.tags,
           year: m.year,
           quality: m.quality,
-          isVipOnly: field === 'isVipOnly' ? !m.isVipOnly : m.isVipOnly,
+          isVipOnly: field === 'isVipOnly' ? (nextVip && existingEps.length === 0) : m.isVipOnly,
           coinPrice: m.coinPrice || 0,
           isPinned: field === 'isPinned' ? !m.isPinned : m.isPinned,
           primaryUrl: m.primaryUrl,
           backupUrl: m.backupUrl,
           provider: m.provider,
-          episodes: m.episodes,
+          episodes: nextEpisodes,
           views: m.views,
         },
         false
@@ -679,7 +694,7 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
             </div>
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                Primary Video Link (Google Drive / TeraBox)
+                Primary Video Link (រឿងដុំ ឬ ភាគទី 1 Free)
               </label>
               <input
                 type="url"
@@ -795,24 +810,107 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
 
           {/* Multi-Episode Builder */}
           <div className="pt-4 border-t border-slate-200 dark:border-white/10 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div>
                 <div className="text-sm font-semibold text-slate-900 dark:text-white">
                   Episodes ({editing.episodes.length})
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Add episodes like រឿងភាគ ក១ with individual Google Drive &amp; TeraBox links.
+                  កំណត់ Free / VIP / កាក់ លើភាគនីមួយៗបានដោយសេរី — ប្រព័ន្ធគោរពតាមភាគនីមួយៗ។
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={addEpisodeRow}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0E1621] hover:bg-slate-200 dark:hover:bg-white/10 text-xs font-semibold"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add Episode
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {editing.episodes.length >= 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const hasEp1 = editing.episodes.some((ep) => extractEpisodeSortNumber(ep) === 1);
+                      setEditing({
+                        ...editing,
+                        isVipOnly: false,
+                        coinPrice: 0,
+                        episodes: editing.episodes.map((ep, idx) => {
+                          const isEp1 = hasEp1 ? extractEpisodeSortNumber(ep) === 1 : !editing.primaryUrl.trim() && idx === 0;
+                          return {
+                            ...ep,
+                            isVipOnly: !isEp1,
+                            coinPrice: isEp1 ? 0 : ep.coinPrice,
+                          };
+                        }),
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-semibold"
+                  >
+                    <Crown className="w-3.5 h-3.5" />
+                    ភាគ១ Free · ភាគ២+ VIP
+                  </button>
+                )}
+                {editing.episodes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditing({
+                        ...editing,
+                        isVipOnly: false,
+                        coinPrice: 0,
+                        episodes: editing.episodes.map((ep) => ({
+                          ...ep,
+                          isVipOnly: false,
+                          coinPrice: 0,
+                        })),
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-xs font-semibold"
+                  >
+                    ដោះសោ Free ទាំងអស់
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={addEpisodeRow}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#0E1621] hover:bg-slate-200 dark:hover:bg-white/10 text-xs font-semibold"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Episode
+                </button>
+              </div>
             </div>
+
+            {editing.episodes.length > 0 &&
+              editing.primaryUrl.trim() &&
+              !editing.episodes.some((ep) => extractEpisodeSortNumber(ep) === 1) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-amber-500/35 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
+                  <span>
+                    រកឃើញថាបញ្ជីភាគមិនទាន់មាន «ភាគទី 1» ទេ — ប្រព័ន្ធនឹងយក Primary Video Link មកបង្ហាញជាភាគទី 1 Free ស្វ័យប្រវត្តិ។
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditing({
+                        ...editing,
+                        isVipOnly: false,
+                        episodes: [
+                          {
+                            id: generateDocumentId('ep'),
+                            episodeNumber: 1,
+                            title: 'រឿងភាគ ភាគទី 1',
+                            primaryUrl: editing.primaryUrl.trim(),
+                            backupUrl: editing.backupUrl.trim(),
+                            provider: editing.provider,
+                            duration: '45m',
+                            isVipOnly: false,
+                            coinPrice: 0,
+                          },
+                          ...editing.episodes,
+                        ],
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold whitespace-nowrap"
+                  >
+                    ដាក់ Primary Link ជា ភាគទី 1 (Free)
+                  </button>
+                </div>
+              )}
 
             {editing.episodes.map((ep, idx) => (
               <div
@@ -947,10 +1045,14 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
                     <span>{m.category}</span>
                     <span>·</span>
                     <span>{m.views.toLocaleString()} views</span>
-                    {m.isVipOnly && (
+                    {(m.isVipOnly || (m.episodes || []).some((ep) => Boolean(ep.isVipOnly))) && (
                       <>
                         <span>·</span>
-                        <span className="text-amber-600 dark:text-amber-400 font-sans font-semibold">VIP</span>
+                        <span className="text-amber-600 dark:text-amber-400 font-sans font-semibold">
+                          {(m.episodes || []).some((ep) => Boolean(ep.isVipOnly))
+                            ? `VIP (${(m.episodes || []).filter((ep) => Boolean(ep.isVipOnly)).length} eps)`
+                            : 'VIP'}
+                        </span>
                       </>
                     )}
                     {(m.coinPrice || 0) > 0 && (
@@ -987,10 +1089,14 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
                 </button>
                 <button
                   type="button"
-                  title="Toggle VIP-Only"
+                  title={
+                    m.isVipOnly || (m.episodes || []).some((ep) => Boolean(ep.isVipOnly))
+                      ? 'ដោះសោ Free ទាំងអស់'
+                      : 'ចាក់សោ VIP (ភាគ១ Free · ភាគ២+ VIP)'
+                  }
                   onClick={() => void handleQuickToggle(m, 'isVipOnly')}
                   className={`p-2 rounded-lg border transition-colors ${
-                    m.isVipOnly
+                    m.isVipOnly || (m.episodes || []).some((ep) => Boolean(ep.isVipOnly))
                       ? 'border-amber-500 bg-amber-500/15 text-amber-600 dark:text-amber-400'
                       : 'border-slate-200 dark:border-white/10 text-slate-500'
                   }`}

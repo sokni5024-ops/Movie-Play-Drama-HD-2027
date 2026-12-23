@@ -312,6 +312,73 @@ export interface ResolvedEpisodeAccess {
   usesMovieUnlockKey: boolean;
 }
 
+const KHMER_DIGITS = '០១២៣៤៥៦៧៨៩';
+
+function toAsciiDigits(text: string): string {
+  return text.replace(/[០-៩]/g, (ch) => {
+    const idx = KHMER_DIGITS.indexOf(ch);
+    return idx >= 0 ? String(idx) : ch;
+  });
+}
+
+export function extractEpisodeSortNumber(ep: Pick<Episode, 'episodeNumber' | 'title'>): number {
+  const titleAscii = toAsciiDigits(ep.title || '');
+  const match = titleAscii.match(/(?:ភាគទី|ភាគ|ep|episode|#)\s*0*(\d+)/i);
+  if (match?.[1]) {
+    const parsed = parseInt(match[1], 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const num = Number(ep.episodeNumber);
+  if (Number.isFinite(num) && num > 0) return num;
+  return 999999;
+}
+
+export const SYNTHETIC_EP1_ID = '__main_ep1__';
+
+/**
+ * Returns the complete, naturally sorted display episode list for a Series.
+ * - Sorts episodes by actual episode number (so Ep 1 is always first even if added out of order).
+ * - If a Series stores Episode 1 in `movie.primaryUrl` while `movie.episodes` starts at Episode 2+,
+ *   automatically prepends `movie.primaryUrl` as a Free Episode 1 so viewers can always watch Ep 1.
+ */
+export function getSeriesDisplayEpisodes(
+  movie: Pick<Movie, 'episodes' | 'primaryUrl' | 'backupUrl' | 'provider' | 'isVipOnly' | 'coinPrice'>
+): Episode[] {
+  const rawEpisodes = Array.isArray(movie.episodes) ? movie.episodes : [];
+  if (rawEpisodes.length === 0) return [];
+
+  const sorted = rawEpisodes
+    .map((ep, idx) => ({ ep, idx, sortNum: extractEpisodeSortNumber(ep) }))
+    .sort((a, b) => a.sortNum - b.sortNum || a.idx - b.idx)
+    .map((entry) => entry.ep);
+
+  const mainUrl = (movie.primaryUrl || '').trim();
+  if (!mainUrl) return sorted;
+
+  const hasEpisode1 = sorted.some((ep) => extractEpisodeSortNumber(ep) === 1);
+  const firstSortNum = extractEpisodeSortNumber(sorted[0]);
+  const mainUrlAlreadyInEpisodes = sorted.some(
+    (ep) => (ep.primaryUrl || '').trim() === mainUrl
+  );
+
+  if (!hasEpisode1 && firstSortNum >= 2 && !mainUrlAlreadyInEpisodes) {
+    const syntheticEp1: Episode = {
+      id: SYNTHETIC_EP1_ID,
+      episodeNumber: 1,
+      title: 'រឿងភាគ ភាគទី 1',
+      primaryUrl: mainUrl,
+      backupUrl: (movie.backupUrl || '').trim(),
+      provider: movie.provider || 'google_drive',
+      duration: '',
+      isVipOnly: false,
+      coinPrice: 0,
+    };
+    return [syntheticEp1, ...sorted];
+  }
+
+  return sorted;
+}
+
 /**
  * Resolves access control for an episode inside a Series.
  * Respects per-episode `isVipOnly` and `coinPrice` flags when configured on episodes,
@@ -319,13 +386,22 @@ export interface ResolvedEpisodeAccess {
  */
 export function resolveSeriesEpisodeAccess(
   movie: Pick<Movie, 'isVipOnly' | 'coinPrice' | 'episodes'>,
-  ep: Pick<Episode, 'isVipOnly' | 'coinPrice'>
+  ep: Pick<Episode, 'id' | 'isVipOnly' | 'coinPrice'>
 ): ResolvedEpisodeAccess {
   const episodes = movie.episodes || [];
   const hasPerEpisodeVip = episodes.some((e) => Boolean(e.isVipOnly));
   const hasPerEpisodeCoins = episodes.some((e) => (Number(e.coinPrice) || 0) > 0);
   const epRawCoinPrice = Math.max(0, Number(ep.coinPrice) || 0);
   const rawMovieCoinPrice = Math.max(0, Number(movie.coinPrice) || 0);
+
+  // Synthetic Ep 1 recovered from movie.primaryUrl is always Free when later episodes are VIP/Coin-locked
+  if (ep.id === SYNTHETIC_EP1_ID) {
+    return {
+      isVipOnly: hasPerEpisodeVip || hasPerEpisodeCoins ? false : Boolean(movie.isVipOnly),
+      baseCoinPrice: 0,
+      usesMovieUnlockKey: false,
+    };
+  }
 
   // If any episode explicitly configures VIP, trust each episode's own flag strictly
   const isVipOnly = hasPerEpisodeVip ? Boolean(ep.isVipOnly) : Boolean(movie.isVipOnly);
@@ -346,4 +422,5 @@ export function resolveSeriesEpisodeAccess(
     usesMovieUnlockKey,
   };
 }
+
 

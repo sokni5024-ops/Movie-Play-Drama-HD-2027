@@ -14,7 +14,11 @@ import {
   computeDiscountedCoinPrice,
   type ResolvedCoinDiscountEvent,
 } from '../lib/coinDiscountEngine';
-import { buildVideoUnlockKey, resolveSeriesEpisodeAccess } from '../lib/deviceVip';
+import {
+  buildVideoUnlockKey,
+  getSeriesDisplayEpisodes,
+  resolveSeriesEpisodeAccess,
+} from '../lib/deviceVip';
 import { formatRelativeDate } from '../lib/firestoreService';
 import { SmartImage } from './SmartImage';
 import type { Episode, Movie, WatchTarget } from '../types/models';
@@ -59,7 +63,7 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [movie, onClose]);
 
-  const episodes = movie?.episodes || [];
+  const episodes = useMemo(() => (movie ? getSeriesDisplayEpisodes(movie) : []), [movie]);
   const episodeRanges = useMemo(() => {
     if (episodes.length <= EPISODE_PAGE_SIZE) return [];
     const ranges: Array<{ label: string; start: number; end: number }> = [];
@@ -352,7 +356,7 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
                       {ep0VipLocked ? (
                         <>
                           <Crown className="w-4 h-4" />
-                          <span>បើក VIP · ភាគ ១</span>
+                          <span>បើក VIP · {ep0.title}</span>
                         </>
                       ) : ep0CoinLocked ? (
                         <>
@@ -364,7 +368,7 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
                       ) : (
                         <>
                           <Play className="w-4 h-4 fill-current" />
-                          <span>មើលភាគ ១ ({ep0.title})</span>
+                          <span>មើល {ep0.title} (Free)</span>
                         </>
                       )}
                     </button>

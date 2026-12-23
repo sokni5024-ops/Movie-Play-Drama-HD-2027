@@ -14,7 +14,11 @@ import {
   computeDiscountedCoinPrice,
   type ResolvedCoinDiscountEvent,
 } from '../lib/coinDiscountEngine';
-import { buildVideoUnlockKey, resolveSeriesEpisodeAccess } from '../lib/deviceVip';
+import {
+  buildVideoUnlockKey,
+  getSeriesDisplayEpisodes,
+  resolveSeriesEpisodeAccess,
+} from '../lib/deviceVip';
 import { formatRelativeDate } from '../lib/firestoreService';
 import { SmartImage } from './SmartImage';
 import type { Episode, Movie, WatchTarget } from '../types/models';
@@ -42,7 +46,7 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
   onRequestCoinUnlock,
   onOpenDetail,
 }) => {
-  const episodes = movie.episodes || [];
+  const episodes = getSeriesDisplayEpisodes(movie);
   const isSeries = episodes.length > 0;
 
   const movieUnlockKey = buildVideoUnlockKey(movie.id);
