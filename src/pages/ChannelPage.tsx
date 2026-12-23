@@ -273,7 +273,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   } | null>(null);
   const [violationCount, setViolationCount] = useState<number>(() => {
     try {
-      const raw = localStorage.getItem('mpdhd_sec_strikes_v1');
+      const raw = localStorage.getItem('mpdhd_sec_strikes_v2');
       if (!raw) return 0;
       const parsed = JSON.parse(raw) as { count?: number; savedAt?: number };
       if (parsed && Date.now() - (parsed.savedAt || 0) < 24 * 3600 * 1000) {
@@ -321,10 +321,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     }),
     [settings.contentProtection]
   );
-  const effectiveViolationCount = Math.max(violationCount, wallet?.warningCount || 0);
   const isProtectionLocked =
+    !adminUser &&
     effectiveProtection.enabled &&
-    effectiveViolationCount >= Math.max(1, Number(effectiveProtection.autoLockAfterViolations) || 3);
+    violationCount >= Math.max(1, Number(effectiveProtection.autoLockAfterViolations) || 3);
 
   const effectiveSafeMode = isEffectiveSafeMode(settings);
   const cacheTtl = settings.cacheTtlMinutes || 20;
@@ -374,11 +374,11 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   // Real-time Anti-Piracy, Anti-Download Tools, Anti-Screen Capture & Anti-Bypass handler
   const handleProtectionViolation = useCallback(
     (ev: ProtectionViolationEvent) => {
-      if (!effectiveProtection.enabled) return;
+      if (!effectiveProtection.enabled || adminUser) return;
       setViolationCount((prev) => {
         const next = prev + 1;
         try {
-          localStorage.setItem('mpdhd_sec_strikes_v1', JSON.stringify({ count: next, savedAt: Date.now() }));
+          localStorage.setItem('mpdhd_sec_strikes_v2', JSON.stringify({ count: next, savedAt: Date.now() }));
         } catch {
           // ignore
         }
@@ -416,6 +416,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
       }
     },
     [
+      adminUser,
       deviceId,
       effectiveProtection.enabled,
       effectiveProtection.notifyAdminOnViolation,
@@ -656,6 +657,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         ) {
           try {
             localStorage.removeItem('mpdhd_sec_strikes_v1');
+            localStorage.removeItem('mpdhd_sec_strikes_v2');
             localStorage.removeItem('mpdhd_auto_fraud_warn_v1');
           } catch {
             // ignore
@@ -1269,7 +1271,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
     });
     setWallet(updated);
     setCoinUnlockTarget(null);
-    handleTriggerWatch(target);
+    void incrementMovieViews(target.movieId, effectiveSafeMode);
+    const token = issueWatchPassToken({
+      movieId: target.movieId,
+      episodeId: target.episodeId,
+      source: 'coin_unlocked',
+    });
+    openGuardedVideo(target, token, false);
   };
 
   const handleQuickRestore = async (e: React.FormEvent) => {
@@ -1790,7 +1798,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                             : 'ប្រព័ន្ធការពារការ Bypass (Anti-Bypass Shield)'}
                       </span>
                       <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-[10px] font-mono">
-                        {effectiveViolationCount}/{Math.max(1, Number(effectiveProtection.autoLockAfterViolations) || 3)}
+                        {violationCount}/{Math.max(1, Number(effectiveProtection.autoLockAfterViolations) || 3)}
                       </span>
                     </div>
                     <p className="text-xs font-semibold text-rose-900 dark:text-rose-100">

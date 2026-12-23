@@ -365,14 +365,14 @@ export const SponsorBannerCard: React.FC<SponsorCardProps> = ({
 interface PromoVideoCardProps {
   promo: PromoVideoItem;
   onClickPromo: (promo: PromoVideoItem) => void;
-  /** Default 'card' matches exact MoviePostCard aspect-[3/4] size inside the grid. */
+  /** Use 'card' inside the uniform drama grid to match MoviePostCard aspect-[3/4] size. */
   variant?: 'banner' | 'card';
 }
 
 export const PromoVideoCard: React.FC<PromoVideoCardProps> = ({
   promo,
   onClickPromo,
-  variant = 'card',
+  variant = 'banner',
 }) => {
   const { embedUrl: safeEmbed, videoUrl: safeVideo, thumbnailUrl: safeThumb } =
     resolvePromoVideoMedia(promo);

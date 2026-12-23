@@ -1061,6 +1061,7 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
             {preLinkAd && (
               <AdBannerCard
                 ad={preLinkAd}
+                variant="banner"
                 onClickAd={onClickAd}
                 onOpenVip={() => {
                   onClose();
@@ -1070,11 +1071,11 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
             )}
 
             {preLinkSponsor && (
-              <SponsorBannerCard sponsor={preLinkSponsor} onClickSponsor={onClickSponsor} />
+              <SponsorBannerCard sponsor={preLinkSponsor} variant="banner" onClickSponsor={onClickSponsor} />
             )}
 
             {preLinkPromo && (
-              <PromoVideoCard promo={preLinkPromo} onClickPromo={onClickPromo} />
+              <PromoVideoCard promo={preLinkPromo} variant="banner" onClickPromo={onClickPromo} />
             )}
 
             {preLinkDistroKid && (
@@ -1470,6 +1471,7 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                     <AdBannerCard
                       key={ad.id}
                       ad={ad}
+                      variant="banner"
                       onClickAd={(clicked) => {
                         onClickAd(clicked);
                         registerBrowseGesture('down');
@@ -1493,6 +1495,7 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                     <SponsorBannerCard
                       key={sp.id}
                       sponsor={sp}
+                      variant="banner"
                       onClickSponsor={(clicked) => {
                         onClickSponsor(clicked);
                         registerBrowseGesture('down');

@@ -380,22 +380,6 @@ export function installGlobalProtectionGuards(
     extScanTimer = window.setInterval(runScan, 12000);
   }
 
-  // 5. DevTools docked viewport delta check (desktop only, gentle threshold > 210px)
-  let devToolsTimer: number | null = null;
-  if (config.blockDownloadTools) {
-    devToolsTimer = window.setInterval(() => {
-      if (window.innerWidth < 640) return; // skip mobile keyboards
-      const widthGap = Math.abs((window.outerWidth || 0) - window.innerWidth);
-      const heightGap = Math.abs((window.outerHeight || 0) - window.innerHeight);
-      if ((window.outerWidth > 0 && widthGap > 240) || (window.outerHeight > 0 && heightGap > 240)) {
-        emit({
-          eventType: 'piracy_download_tool',
-          reason: 'រកឃើញការបើក Browser DevTools ដើម្បីត្រួតពិនិត្យតំណវីដេអូ (DevTools Detected)',
-        });
-      }
-    }, 6000);
-  }
-
   window.addEventListener('keydown', handleKeyDown, true);
   window.addEventListener('contextmenu', handleContextMenu, true);
 
@@ -403,7 +387,6 @@ export function installGlobalProtectionGuards(
     window.removeEventListener('keydown', handleKeyDown, true);
     window.removeEventListener('contextmenu', handleContextMenu, true);
     if (extScanTimer) window.clearInterval(extScanTimer);
-    if (devToolsTimer) window.clearInterval(devToolsTimer);
     if (originalGetDisplayMedia && navigator.mediaDevices) {
       try {
         navigator.mediaDevices.getDisplayMedia = originalGetDisplayMedia;

@@ -129,7 +129,7 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
   };
 
   const handlePrimaryPosterTap = () => {
-    if (isSeries) {
+    if (isSeries || movieVipLocked || movieCoinLocked) {
       onOpenDetail(movie);
       return;
     }
@@ -200,7 +200,11 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
             </span>
             <span className="text-[11px] font-semibold truncate drop-shadow-sm">
               {isSeries
-                ? `${episodes.length} ភាគ`
+                ? movieVipLocked
+                  ? `${episodes.length} ភាគ · VIP`
+                  : movieCoinLocked
+                  ? `${episodes.length} ភាគ · ${movieCoinPrice} ${coinLabel}`
+                  : `${episodes.length} ភាគ`
                 : movieVipLocked
                 ? 'VIP'
                 : movieCoinLocked
@@ -269,19 +273,49 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenDetail(movie)}
-                className="flex-1 min-h-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#FF2E4D] hover:bg-[#E6203E] text-white text-xs font-bold whitespace-nowrap transition-colors"
+                className={`flex-1 min-h-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
+                  movieVipLocked || movieCoinLocked
+                    ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                    : 'bg-[#FF2E4D] hover:bg-[#E6203E] text-white'
+                }`}
               >
-                <Layers className="w-3.5 h-3.5 shrink-0" />
-                <span>មើលភាគ ({episodes.length})</span>
+                {movieVipLocked ? (
+                  <>
+                    <Crown className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">VIP · {episodes.length} ភាគ</span>
+                  </>
+                ) : movieCoinLocked ? (
+                  <>
+                    <Coins className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{movieCoinPrice} កាក់</span>
+                  </>
+                ) : (
+                  <>
+                    <Layers className="w-3.5 h-3.5 shrink-0" />
+                    <span>មើលភាគ ({episodes.length})</span>
+                  </>
+                )}
               </button>
               <button
                 type="button"
-                onClick={() => handleEpisodeClick(episodes[0])}
-                title={`មើល ${episodes[0].title}`}
-                aria-label={`Play ${episodes[0].title}`}
+                onClick={() => {
+                  if (movieVipLocked || movieCoinLocked) {
+                    onOpenDetail(movie);
+                  } else {
+                    handleEpisodeClick(episodes[0]);
+                  }
+                }}
+                title={movieVipLocked || movieCoinLocked ? 'មើលព័ត៌មាន និងភាគ' : `មើល ${episodes[0].title}`}
+                aria-label={movieVipLocked || movieCoinLocked ? 'View episodes' : `Play ${episodes[0].title}`}
                 className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] hover:border-[#FF2E4D]/50 text-slate-700 dark:text-slate-200 transition-colors shrink-0"
               >
-                <Play className="w-3.5 h-3.5 fill-current text-[#FF2E4D]" />
+                {movieVipLocked ? (
+                  <Lock className="w-3.5 h-3.5 text-amber-500" />
+                ) : movieCoinLocked ? (
+                  <Info className="w-3.5 h-3.5 text-amber-500" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 fill-current text-[#FF2E4D]" />
+                )}
               </button>
             </>
           ) : (

@@ -176,7 +176,7 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
+      className="fixed inset-0 z-[55] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={movie.khmerTitle || movie.title}
@@ -327,16 +327,49 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
 
               {/* Primary Watch CTA */}
               <div className="pt-1 flex flex-wrap items-center gap-2.5">
-                {episodes.length > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => handleEpisodeClick(episodes[0])}
-                    className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#FF2E4D] hover:bg-[#E6203E] text-white text-sm font-bold transition-colors whitespace-nowrap"
-                  >
-                    <Play className="w-4 h-4 fill-current" />
-                    <span>មើលភាគ ១ ({episodes[0].title})</span>
-                  </button>
-                ) : (
+                {episodes.length > 0 ? (() => {
+                  const ep0 = episodes[0];
+                  const ep0VipLocked = (movie.isVipOnly || ep0.isVipOnly) && !isVip;
+                  const ep0RawPrice = Math.max(0, Number(ep0.coinPrice) || 0);
+                  const ep0BasePrice = ep0RawPrice > 0 ? ep0RawPrice : rawMovieCoinPrice;
+                  const ep0Pricing = computeDiscountedCoinPrice(ep0BasePrice, coinDiscountEvent, movie.id);
+                  const ep0UnlockKey = buildVideoUnlockKey(movie.id, ep0.id);
+                  const ep0Unlocked =
+                    isVip || unlockedKeys.has(ep0UnlockKey) || (ep0RawPrice === 0 && movieUnlockedByCoins);
+                  const ep0CoinLocked = !ep0VipLocked && ep0Pricing.finalPrice > 0 && !ep0Unlocked;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handleEpisodeClick(ep0)}
+                      className={`flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold transition-colors whitespace-nowrap ${
+                        ep0CoinLocked && ep0Pricing.hasDiscount
+                          ? 'bg-[#FF2E4D] hover:bg-[#E6203E] text-white'
+                          : ep0VipLocked || ep0CoinLocked
+                          ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                          : 'bg-[#FF2E4D] hover:bg-[#E6203E] text-white'
+                      }`}
+                    >
+                      {ep0VipLocked ? (
+                        <>
+                          <Crown className="w-4 h-4" />
+                          <span>បើក VIP · ភាគ ១</span>
+                        </>
+                      ) : ep0CoinLocked ? (
+                        <>
+                          <Coins className="w-4 h-4" />
+                          <span>
+                            ដោះសោ ({ep0Pricing.finalPrice} {coinLabel})
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-4 h-4 fill-current" />
+                          <span>មើលភាគ ១ ({ep0.title})</span>
+                        </>
+                      )}
+                    </button>
+                  );
+                })() : (
                   <>
                     <button
                       type="button"

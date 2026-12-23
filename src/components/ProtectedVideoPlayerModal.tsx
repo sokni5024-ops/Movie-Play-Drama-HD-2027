@@ -353,7 +353,7 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md p-2 sm:p-4 select-none"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/90 backdrop-blur-md p-2 sm:p-4 select-none"
       data-protected-media="true"
       onContextMenu={(e) => {
         if (protectionConfig.enabled && protectionConfig.blockDownloadTools) {
@@ -604,9 +604,9 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                   <ShieldCheck className="w-4 h-4 text-emerald-400" />
                 </div>
               )}
-              {embedInfo.isGoogleDrive && showDirectWatchButtons && (
-                <div className="absolute bottom-2 left-2 right-2 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-black/80 border border-white/15 text-[11px] text-slate-200 backdrop-blur-sm">
-                  <span>បើចុច Play លើទូរស័ព្ទមិនដើរ (Browser បិទ Cookie)៖</span>
+              {embedInfo.isGoogleDrive && (showDirectWatchButtons || fallbackNotice) && (
+                <div className="absolute bottom-2 left-2 right-2 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-black/85 border border-white/15 text-[11px] text-slate-200 backdrop-blur-sm">
+                  <span>បើចុច Play មិនដើរ (Browser បិទ Cookie)៖</span>
                   <button
                     type="button"
                     onClick={handleGuardedExternalLaunch}
@@ -697,7 +697,7 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                   <RefreshCw className="w-3 h-3" />
                   <span>ផ្ទុកឡើងវិញ</span>
                 </button>
-                {showDirectWatchButtons && (
+                {(showDirectWatchButtons || (embedInfo.isGoogleDrive && Boolean(fallbackNotice))) && (
                   <button
                     type="button"
                     onClick={handleGuardedExternalLaunch}
