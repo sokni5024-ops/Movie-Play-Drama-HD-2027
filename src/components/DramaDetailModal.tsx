@@ -14,7 +14,7 @@ import {
   computeDiscountedCoinPrice,
   type ResolvedCoinDiscountEvent,
 } from '../lib/coinDiscountEngine';
-import { buildVideoUnlockKey } from '../lib/deviceVip';
+import { buildVideoUnlockKey, resolveSeriesEpisodeAccess } from '../lib/deviceVip';
 import { formatRelativeDate } from '../lib/firestoreService';
 import { SmartImage } from './SmartImage';
 import type { Episode, Movie, WatchTarget } from '../types/models';
@@ -131,19 +131,18 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
   };
 
   const handleEpisodeClick = (ep: Episode) => {
-    const vipLocked = (movie.isVipOnly || ep.isVipOnly) && !isVip;
+    const access = resolveSeriesEpisodeAccess(movie, ep);
+    const vipLocked = access.isVipOnly && !isVip;
     if (vipLocked) {
       onClose();
       onRequestVip();
       return;
     }
-    const epRawCoinPrice = Math.max(0, Number(ep.coinPrice) || 0);
-    const baseEffectivePrice = epRawCoinPrice > 0 ? epRawCoinPrice : rawMovieCoinPrice;
-    const epPricing = computeDiscountedCoinPrice(baseEffectivePrice, coinDiscountEvent, movie.id);
+    const epPricing = computeDiscountedCoinPrice(access.baseCoinPrice, coinDiscountEvent, movie.id);
     const effectivePrice = epPricing.finalPrice;
     const epUnlockKey = buildVideoUnlockKey(movie.id, ep.id);
     const alreadyUnlocked =
-      isVip || unlockedKeys.has(epUnlockKey) || (epRawCoinPrice === 0 && movieUnlockedByCoins);
+      isVip || unlockedKeys.has(epUnlockKey) || (access.usesMovieUnlockKey && movieUnlockedByCoins);
 
     const target: WatchTarget = {
       movieId: movie.id,
@@ -153,11 +152,11 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
       primaryUrl: ep.primaryUrl,
       backupUrl: ep.backupUrl,
       provider: ep.provider,
-      isVipOnly: movie.isVipOnly || ep.isVipOnly,
+      isVipOnly: access.isVipOnly,
       coinPrice: effectivePrice,
       originalCoinPrice: epPricing.hasDiscount ? epPricing.originalPrice : undefined,
       discountLabel: epPricing.hasDiscount ? epPricing.discountBadge : undefined,
-      unlockKey: epRawCoinPrice > 0 ? epUnlockKey : movieUnlockKey,
+      unlockKey: access.usesMovieUnlockKey ? movieUnlockKey : epUnlockKey,
     };
 
     if (effectivePrice > 0 && !alreadyUnlocked) {
@@ -329,13 +328,14 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
               <div className="pt-1 flex flex-wrap items-center gap-2.5">
                 {episodes.length > 0 ? (() => {
                   const ep0 = episodes[0];
-                  const ep0VipLocked = (movie.isVipOnly || ep0.isVipOnly) && !isVip;
-                  const ep0RawPrice = Math.max(0, Number(ep0.coinPrice) || 0);
-                  const ep0BasePrice = ep0RawPrice > 0 ? ep0RawPrice : rawMovieCoinPrice;
-                  const ep0Pricing = computeDiscountedCoinPrice(ep0BasePrice, coinDiscountEvent, movie.id);
+                  const ep0Access = resolveSeriesEpisodeAccess(movie, ep0);
+                  const ep0VipLocked = ep0Access.isVipOnly && !isVip;
+                  const ep0Pricing = computeDiscountedCoinPrice(ep0Access.baseCoinPrice, coinDiscountEvent, movie.id);
                   const ep0UnlockKey = buildVideoUnlockKey(movie.id, ep0.id);
                   const ep0Unlocked =
-                    isVip || unlockedKeys.has(ep0UnlockKey) || (ep0RawPrice === 0 && movieUnlockedByCoins);
+                    isVip ||
+                    unlockedKeys.has(ep0UnlockKey) ||
+                    (ep0Access.usesMovieUnlockKey && movieUnlockedByCoins);
                   const ep0CoinLocked = !ep0VipLocked && ep0Pricing.finalPrice > 0 && !ep0Unlocked;
                   return (
                     <button
@@ -450,11 +450,10 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
                 {visibleEpisodes.map((ep) => {
-                  const epVipLocked = (movie.isVipOnly || ep.isVipOnly) && !isVip;
-                  const epRawCoinPrice = Math.max(0, Number(ep.coinPrice) || 0);
-                  const epBasePrice = epRawCoinPrice > 0 ? epRawCoinPrice : rawMovieCoinPrice;
+                  const epAccess = resolveSeriesEpisodeAccess(movie, ep);
+                  const epVipLocked = epAccess.isVipOnly && !isVip;
                   const epPricing = computeDiscountedCoinPrice(
-                    epBasePrice,
+                    epAccess.baseCoinPrice,
                     coinDiscountEvent,
                     movie.id
                   );
@@ -462,7 +461,7 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
                   const epUnlockKey = buildVideoUnlockKey(movie.id, ep.id);
                   const epUnlockedByCoins =
                     unlockedKeys.has(epUnlockKey) ||
-                    (epRawCoinPrice === 0 && movieUnlockedByCoins);
+                    (epAccess.usesMovieUnlockKey && movieUnlockedByCoins);
                   const epCoinLocked =
                     !epVipLocked && effectivePrice > 0 && !isVip && !epUnlockedByCoins;
                   const isLocked = epVipLocked || epCoinLocked;
@@ -496,7 +495,9 @@ export const DramaDetailModal: React.FC<DramaDetailModalProps> = ({
                               Unlocked
                             </span>
                           ) : (
-                            <span>{ep.duration || (ep.provider === 'terabox' ? 'TeraBox' : 'Drive')}</span>
+                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                              Free{ep.duration ? ` · ${ep.duration}` : ''}
+                            </span>
                           )}
                         </div>
                       </div>

@@ -1,4 +1,4 @@
-import type { LocalVipSession } from '../types/models';
+import type { Episode, LocalVipSession, Movie } from '../types/models';
 
 const DEVICE_ID_KEY = 'cinestream_device_id_v1';
 const VIP_SESSION_KEY = 'cinestream_vip_session_v1';
@@ -305,3 +305,45 @@ export function formatRemainingCountdown(expiresAtMs: number, nowMs: number): st
   }
   return `${pad(hours)}h ${pad(mins)}m ${pad(secs)}s`;
 }
+
+export interface ResolvedEpisodeAccess {
+  isVipOnly: boolean;
+  baseCoinPrice: number;
+  usesMovieUnlockKey: boolean;
+}
+
+/**
+ * Resolves access control for an episode inside a Series.
+ * Respects per-episode `isVipOnly` and `coinPrice` flags when configured on episodes,
+ * so setting Episode 1 as Free while locking Episode 2+ as VIP/Coins always keeps Episode 1 Free.
+ */
+export function resolveSeriesEpisodeAccess(
+  movie: Pick<Movie, 'isVipOnly' | 'coinPrice' | 'episodes'>,
+  ep: Pick<Episode, 'isVipOnly' | 'coinPrice'>
+): ResolvedEpisodeAccess {
+  const episodes = movie.episodes || [];
+  const hasPerEpisodeVip = episodes.some((e) => Boolean(e.isVipOnly));
+  const hasPerEpisodeCoins = episodes.some((e) => (Number(e.coinPrice) || 0) > 0);
+  const epRawCoinPrice = Math.max(0, Number(ep.coinPrice) || 0);
+  const rawMovieCoinPrice = Math.max(0, Number(movie.coinPrice) || 0);
+
+  // If any episode explicitly configures VIP, trust each episode's own flag strictly
+  const isVipOnly = hasPerEpisodeVip ? Boolean(ep.isVipOnly) : Boolean(movie.isVipOnly);
+
+  // If episodes specify coin prices individually, respect each episode's own price (0 = Free).
+  // If episodes only specify VIP flags (not coins), free episodes stay Free instead of inheriting movie.coinPrice.
+  const baseCoinPrice = hasPerEpisodeCoins
+    ? epRawCoinPrice
+    : hasPerEpisodeVip && !ep.isVipOnly
+    ? 0
+    : rawMovieCoinPrice;
+
+  const usesMovieUnlockKey = !hasPerEpisodeCoins && epRawCoinPrice === 0 && rawMovieCoinPrice > 0;
+
+  return {
+    isVipOnly,
+    baseCoinPrice,
+    usesMovieUnlockKey,
+  };
+}
+

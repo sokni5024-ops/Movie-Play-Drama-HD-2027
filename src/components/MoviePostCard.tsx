@@ -14,7 +14,7 @@ import {
   computeDiscountedCoinPrice,
   type ResolvedCoinDiscountEvent,
 } from '../lib/coinDiscountEngine';
-import { buildVideoUnlockKey } from '../lib/deviceVip';
+import { buildVideoUnlockKey, resolveSeriesEpisodeAccess } from '../lib/deviceVip';
 import { formatRelativeDate } from '../lib/firestoreService';
 import { SmartImage } from './SmartImage';
 import type { Episode, Movie, WatchTarget } from '../types/models';
@@ -52,6 +52,33 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
   const movieUnlockedByCoins = unlockedKeys.has(movieUnlockKey);
   const movieVipLocked = movie.isVipOnly && !isVip;
   const movieCoinLocked = !movieVipLocked && movieCoinPrice > 0 && !isVip && !movieUnlockedByCoins;
+
+  const ep0Access = isSeries ? resolveSeriesEpisodeAccess(movie, episodes[0]) : null;
+  const ep0Pricing = ep0Access
+    ? computeDiscountedCoinPrice(ep0Access.baseCoinPrice, coinDiscountEvent, movie.id)
+    : null;
+  const ep0UnlockKey = isSeries ? buildVideoUnlockKey(movie.id, episodes[0].id) : '';
+  const ep0UnlockedByCoins = isSeries
+    ? isVip ||
+      unlockedKeys.has(ep0UnlockKey) ||
+      Boolean(ep0Access?.usesMovieUnlockKey && movieUnlockedByCoins)
+    : false;
+  const ep0VipLocked = Boolean(ep0Access?.isVipOnly && !isVip);
+  const ep0CoinPrice = ep0Pricing ? ep0Pricing.finalPrice : 0;
+  const ep0CoinLocked = Boolean(
+    isSeries && !ep0VipLocked && ep0CoinPrice > 0 && !ep0UnlockedByCoins
+  );
+  const seriesHasLockedEpisodes = isSeries
+    ? episodes.some((ep) => {
+        const acc = resolveSeriesEpisodeAccess(movie, ep);
+        return acc.isVipOnly || acc.baseCoinPrice > 0;
+      })
+    : false;
+  const seriesHasVipEpisodes = isSeries
+    ? episodes.some((ep) => resolveSeriesEpisodeAccess(movie, ep).isVipOnly)
+    : false;
+  const cardIsLocked = isSeries ? ep0VipLocked || ep0CoinLocked : movieVipLocked || movieCoinLocked;
+
   const isMovieInActiveEvent = Boolean(
     coinDiscountEvent &&
       coinDiscountEvent.status === 'active' &&
@@ -93,18 +120,17 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
   };
 
   const handleEpisodeClick = (ep: Episode) => {
-    const vipLocked = (movie.isVipOnly || ep.isVipOnly) && !isVip;
+    const access = resolveSeriesEpisodeAccess(movie, ep);
+    const vipLocked = access.isVipOnly && !isVip;
     if (vipLocked) {
       onRequestVip();
       return;
     }
-    const epRawCoinPrice = Math.max(0, Number(ep.coinPrice) || 0);
-    const baseEffectivePrice = epRawCoinPrice > 0 ? epRawCoinPrice : rawMovieCoinPrice;
-    const epPricing = computeDiscountedCoinPrice(baseEffectivePrice, coinDiscountEvent, movie.id);
+    const epPricing = computeDiscountedCoinPrice(access.baseCoinPrice, coinDiscountEvent, movie.id);
     const effectivePrice = epPricing.finalPrice;
     const epUnlockKey = buildVideoUnlockKey(movie.id, ep.id);
     const alreadyUnlocked =
-      isVip || unlockedKeys.has(epUnlockKey) || (epRawCoinPrice === 0 && movieUnlockedByCoins);
+      isVip || unlockedKeys.has(epUnlockKey) || (access.usesMovieUnlockKey && movieUnlockedByCoins);
 
     const target: WatchTarget = {
       movieId: movie.id,
@@ -114,11 +140,11 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
       primaryUrl: ep.primaryUrl,
       backupUrl: ep.backupUrl,
       provider: ep.provider,
-      isVipOnly: movie.isVipOnly || ep.isVipOnly,
+      isVipOnly: access.isVipOnly,
       coinPrice: effectivePrice,
       originalCoinPrice: epPricing.hasDiscount ? epPricing.originalPrice : undefined,
       discountLabel: epPricing.hasDiscount ? epPricing.discountBadge : undefined,
-      unlockKey: epRawCoinPrice > 0 ? epUnlockKey : movieUnlockKey,
+      unlockKey: access.usesMovieUnlockKey ? movieUnlockKey : epUnlockKey,
     };
 
     if (effectivePrice > 0 && !alreadyUnlocked) {
@@ -166,7 +192,7 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
             <Pin className="w-3 h-3 text-[#FF2E4D]" />
             Pinned
           </span>
-        ) : movie.isVipOnly ? (
+        ) : movie.isVipOnly || seriesHasVipEpisodes ? (
           <span className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-bold shadow">
             <Crown className="w-3 h-3" />
             VIP
@@ -185,12 +211,20 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
           <div className="flex items-center gap-1.5 min-w-0 text-white">
             <span
               className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 shadow transition-transform group-hover:scale-105 ${
-                movieVipLocked || movieCoinLocked
+                cardIsLocked
                   ? 'bg-amber-400 text-slate-950'
                   : 'bg-[#FF2E4D] text-white'
               }`}
             >
-              {movieVipLocked ? (
+              {isSeries ? (
+                ep0VipLocked ? (
+                  <Lock className="w-3.5 h-3.5" />
+                ) : ep0CoinLocked ? (
+                  <Coins className="w-3.5 h-3.5" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                )
+              ) : movieVipLocked ? (
                 <Lock className="w-3.5 h-3.5" />
               ) : movieCoinLocked ? (
                 <Coins className="w-3.5 h-3.5" />
@@ -200,10 +234,12 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
             </span>
             <span className="text-[11px] font-semibold truncate drop-shadow-sm">
               {isSeries
-                ? movieVipLocked
+                ? ep0VipLocked
                   ? `${episodes.length} ភាគ · VIP`
-                  : movieCoinLocked
-                  ? `${episodes.length} ភាគ · ${movieCoinPrice} ${coinLabel}`
+                  : ep0CoinLocked
+                  ? `${episodes.length} ភាគ · ${ep0CoinPrice} ${coinLabel}`
+                  : seriesHasLockedEpisodes && !isVip
+                  ? `${episodes.length} ភាគ · ភាគ១ Free`
                   : `${episodes.length} ភាគ`
                 : movieVipLocked
                 ? 'VIP'
@@ -213,7 +249,7 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
             </span>
           </div>
 
-          {movieCoinPrice > 0 && !isVip && (
+          {!isSeries && movieCoinPrice > 0 && !isVip && (
             <span
               className={`inline-flex items-center gap-1 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
                 movieUnlockedByCoins
@@ -274,20 +310,20 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
                 type="button"
                 onClick={() => onOpenDetail(movie)}
                 className={`flex-1 min-h-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
-                  movieVipLocked || movieCoinLocked
+                  ep0VipLocked || ep0CoinLocked
                     ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
                     : 'bg-[#FF2E4D] hover:bg-[#E6203E] text-white'
                 }`}
               >
-                {movieVipLocked ? (
+                {ep0VipLocked ? (
                   <>
                     <Crown className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">VIP · {episodes.length} ភាគ</span>
                   </>
-                ) : movieCoinLocked ? (
+                ) : ep0CoinLocked ? (
                   <>
                     <Coins className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{movieCoinPrice} កាក់</span>
+                    <span className="truncate">{ep0CoinPrice} កាក់</span>
                   </>
                 ) : (
                   <>
@@ -299,19 +335,19 @@ export const MoviePostCard: React.FC<MoviePostCardProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (movieVipLocked || movieCoinLocked) {
+                  if (ep0VipLocked || ep0CoinLocked) {
                     onOpenDetail(movie);
                   } else {
                     handleEpisodeClick(episodes[0]);
                   }
                 }}
-                title={movieVipLocked || movieCoinLocked ? 'មើលព័ត៌មាន និងភាគ' : `មើល ${episodes[0].title}`}
-                aria-label={movieVipLocked || movieCoinLocked ? 'View episodes' : `Play ${episodes[0].title}`}
+                title={ep0VipLocked || ep0CoinLocked ? 'មើលព័ត៌មាន និងភាគ' : `មើល ${episodes[0].title}`}
+                aria-label={ep0VipLocked || ep0CoinLocked ? 'View episodes' : `Play ${episodes[0].title}`}
                 className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0D12] hover:border-[#FF2E4D]/50 text-slate-700 dark:text-slate-200 transition-colors shrink-0"
               >
-                {movieVipLocked ? (
+                {ep0VipLocked ? (
                   <Lock className="w-3.5 h-3.5 text-amber-500" />
-                ) : movieCoinLocked ? (
+                ) : ep0CoinLocked ? (
                   <Info className="w-3.5 h-3.5 text-amber-500" />
                 ) : (
                   <Play className="w-3.5 h-3.5 fill-current text-[#FF2E4D]" />

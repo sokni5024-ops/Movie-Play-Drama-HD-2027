@@ -769,7 +769,7 @@ export const AdminMoviesTab: React.FC<AdminMoviesTabProps> = ({
                 onChange={(e) => setEditing({ ...editing, isVipOnly: e.target.checked })}
                 className="rounded"
               />
-              <span>VIP-Only Lock</span>
+              <span>VIP-Only Lock <span className="text-[11px] text-slate-500">(រឿងភាគគោរពតាមភាគនីមួយៗ)</span></span>
             </label>
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <input

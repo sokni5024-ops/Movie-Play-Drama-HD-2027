@@ -910,7 +910,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
       if (selectedCategory !== 'All' && m.category !== selectedCategory) return false;
       if (typeFilter === 'movie' && m.type !== 'movie') return false;
       if (typeFilter === 'series' && m.type !== 'series') return false;
-      if (typeFilter === 'vip' && !m.isVipOnly) return false;
+      if (
+        typeFilter === 'vip' &&
+        !m.isVipOnly &&
+        !(m.episodes || []).some((ep) => Boolean(ep.isVipOnly))
+      ) {
+        return false;
+      }
       if (
         typeFilter === 'coins' &&
         (m.coinPrice || 0) <= 0 &&
