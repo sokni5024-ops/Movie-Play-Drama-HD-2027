@@ -1286,7 +1286,7 @@ export const AdminAntiFraudTab: React.FC<AdminAntiFraudTabProps> = ({
                     <span>បិទ/បើក លាក់ប៊ូតុង «បើកមើលផ្ទាល់» និង «បើកមើលវីដេអូផ្ទាល់»</span>
                   </div>
                   <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                    លាក់ទាំងប៊ូតុង «បើកមើលផ្ទាល់» និងរបារ «បើចុច Play លើទូរស័ព្ទមិនដើរ · បើកមើលវីដេអូផ្ទាល់» ក្នុងផ្ទាំងវីដេអូ។
+                    លាក់ទាំងប៊ូតុង «បើកមើលផ្ទាល់», «បើកមើលវីដេអូផ្ទាល់» និងប៊ូតុង/ឈ្មោះ «បើកមើលវីដេអូលើ Proton Drive» ក្នុងផ្ទាំងវីដេអូ។
                   </span>
                 </div>
                 <button

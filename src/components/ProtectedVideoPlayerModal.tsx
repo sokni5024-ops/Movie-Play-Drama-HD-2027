@@ -21,6 +21,7 @@ import {
   type ProtectionViolationEvent,
   type WatchPassToken,
 } from '../lib/contentProtection';
+import { detectVideoProvider } from '../lib/smartMovieParser';
 import type { ContentProtectionConfig, WatchTarget } from '../types/models';
 
 interface ProtectedVideoPlayerModalProps {
@@ -103,7 +104,24 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
 
   // Reset per-video state when switching movies/episodes/servers
   useEffect(() => {
-    setUseBackup(false);
+    // Automatically prefer an inline-playable backup server (e.g. Google Drive / YouTube / MP4)
+    // when the primary link is a non-embeddable host like Proton Drive.
+    let preferBackup = false;
+    if (open && target?.primaryUrl && target?.backupUrl) {
+      const primaryInfo = buildProtectedEmbedInfo(target.primaryUrl, target.provider, {
+        autoPlay: false,
+      });
+      const backupInfo = buildProtectedEmbedInfo(
+        target.backupUrl,
+        detectVideoProvider(target.backupUrl),
+        { autoPlay: false }
+      );
+      if (primaryInfo.mode === 'guarded_external' && backupInfo.mode !== 'guarded_external') {
+        preferBackup = true;
+      }
+    }
+
+    setUseBackup(preferBackup);
     setPrivacyCurtain(false);
     setReloadNonce(0);
     setDrivePlayerMode('direct_stream');
@@ -114,7 +132,7 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
     setNeedsManualPlay(false);
     setVideoBuffering(false);
     attemptedAutoPlayKeyRef.current = '';
-  }, [target?.movieId, target?.episodeId, open]);
+  }, [target?.movieId, target?.episodeId, target?.primaryUrl, target?.backupUrl, target?.provider, open]);
 
   // Verify watch-pass token strictly when modal opens
   const tokenValid = useMemo(() => {
@@ -128,13 +146,18 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
       ? target.backupUrl
       : target.primaryUrl
     : '';
+  const activeProvider = target
+    ? useBackup && target.backupUrl
+      ? detectVideoProvider(target.backupUrl)
+      : target.provider
+    : 'external';
 
   const embedInfo = useMemo(
     () =>
       target
-        ? buildProtectedEmbedInfo(activeRawUrl, target.provider, { autoPlay: autoPlayEnabled })
+        ? buildProtectedEmbedInfo(activeRawUrl, activeProvider, { autoPlay: autoPlayEnabled })
         : { mode: 'guarded_external' as const, src: '', isGoogleDrive: false },
-    [target, activeRawUrl, autoPlayEnabled]
+    [target, activeRawUrl, activeProvider, autoPlayEnabled]
   );
 
   // Request short-lived HMAC-signed stream URL for Google Drive videos (solves broken Drive iframe Play + enables Auto-Play)
@@ -618,7 +641,7 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                 </div>
               )}
             </>
-          ) : (
+          ) : showDirectWatchButtons ? (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-[#132030] to-[#0B1018] space-y-4">
               <div className="w-14 h-14 rounded-2xl bg-[#2AABEE]/20 border border-[#2AABEE]/40 text-[#2AABEE] flex items-center justify-center">
                 <Play className="w-7 h-7 fill-current" />
@@ -632,7 +655,7 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                 <p className="text-xs text-slate-300 leading-relaxed">
                   {embedInfo.isProtonDrive
                     ? 'Proton Drive ប្រើប្រព័ន្ធ Encrypted (E2EE) និងមិនអនុញ្ញាតឱ្យបង្ហាញក្នុង Frame ទេ។ សូមចុចប៊ូតុងខាងក្រោមដើម្បីបើកមើលវីដេអូផ្ទាល់លើ Proton Drive ដោយសុវត្ថិភាព (រក្សាទុក Key #hash ស្វ័យប្រវត្តិ)។'
-                    : `Cloud Server នេះ (${target.provider === 'terabox' ? 'TeraBox' : 'External Stream'}) មិនអនុញ្ញាតឱ្យបង្ហាញក្នុង Frame ទេ។ សូមចុចប៊ូតុងខាងក្រោមដើម្បីបើកមើលដោយសុវត្ថិភាព (តំណមិនត្រូវបានបង្ហាញជា Raw Link ក្នុងទំព័រឡើយ)។`}
+                    : `Cloud Server នេះ (${activeProvider === 'terabox' ? 'TeraBox' : 'External Stream'}) មិនអនុញ្ញាតឱ្យបង្ហាញក្នុង Frame ទេ។ សូមចុចប៊ូតុងខាងក្រោមដើម្បីបើកមើលដោយសុវត្ថិភាព (តំណមិនត្រូវបានបង្ហាញជា Raw Link ក្នុងទំព័រឡើយ)។`}
                 </p>
               </div>
               <button
@@ -650,6 +673,19 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                   : 'បើកមើលវីដេអូឥឡូវនេះ (Secure Watch)'}
               </button>
             </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleGuardedExternalLaunch}
+              aria-label="Play video"
+              className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-[#132030] to-[#0B1018] hover:from-[#17263A] transition-colors space-y-3 group"
+            >
+              <span className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-[#0088CC]/90 group-hover:bg-[#0088CC] text-white flex items-center justify-center shadow-2xl border-2 border-white/25 transition-transform group-hover:scale-105">
+                <Play className="w-8 h-8 sm:w-9 sm:h-9 fill-current ml-1" />
+              </span>
+              <span className="text-sm font-bold text-white">ចុចដើម្បីចាក់វីដេអូ</span>
+              <span className="text-[11px] text-slate-400">Protected Stream</span>
+            </button>
           )}
 
           {/* Moving Anti-Leak Dynamic Watermark (strictly in corners — never covers Play button) */}
