@@ -604,7 +604,7 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                   <ShieldCheck className="w-4 h-4 text-emerald-400" />
                 </div>
               )}
-              {embedInfo.isGoogleDrive && (showDirectWatchButtons || fallbackNotice) && (
+              {embedInfo.isGoogleDrive && showDirectWatchButtons && (
                 <div className="absolute bottom-2 left-2 right-2 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-black/85 border border-white/15 text-[11px] text-slate-200 backdrop-blur-sm">
                   <span>បើចុច Play មិនដើរ (Browser បិទ Cookie)៖</span>
                   <button
@@ -697,7 +697,7 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                   <RefreshCw className="w-3 h-3" />
                   <span>ផ្ទុកឡើងវិញ</span>
                 </button>
-                {(showDirectWatchButtons || (embedInfo.isGoogleDrive && Boolean(fallbackNotice))) && (
+                {showDirectWatchButtons && (
                   <button
                     type="button"
                     onClick={handleGuardedExternalLaunch}
