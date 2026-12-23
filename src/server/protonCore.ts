@@ -19,12 +19,15 @@ import {
   initProtonCrypto,
 } from './protonSdkBundle.mjs';
 
-// Keep response chunks capped at 3 MB so HTTP 206 Range streaming works smoothly on both
-// Node.js (server.ts) and Vercel Serverless (4.5 MB response payload cap).
-export const PROTON_MAX_CHUNK_BYTES = 3 * 1024 * 1024;
+// Fast first-frame chunk (1 MB) so playback starts quickly, then larger 3.5 MB chunks
+// (safely below Vercel Serverless 4.5 MB payload cap) for fewer round-trips.
+export const PROTON_INITIAL_CHUNK_BYTES = 1024 * 1024;
+export const PROTON_MAX_CHUNK_BYTES = Math.floor(3.5 * 1024 * 1024);
 
 const SESSION_CACHE_TTL_MS = 20 * 60 * 1000;
 const SESSION_CACHE_MAX_ITEMS = 24;
+const SEGMENT_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const SEGMENT_CACHE_TTL_MS = 10 * 60 * 1000;
 const PROTON_APP_VERSION = 'web-drive@5.2.0';
 
 function resolveTokenSecret(): string {
@@ -251,6 +254,13 @@ function inferMimeType(name: string, mediaType?: string): string {
   return 'video/mp4';
 }
 
+interface CachedByteSegment {
+  start: number;
+  end: number; // inclusive
+  data: Uint8Array;
+  expiresAt: number;
+}
+
 export interface ProtonResolvedSession {
   key: string;
   publicClient: ProtonDrivePublicLinkClient;
@@ -259,19 +269,114 @@ export interface ProtonResolvedSession {
   mimeType: string;
   sizeBytes: number;
   expiresAt: number;
+  // Warm sequential reader keeps the current 4 MiB decrypted Proton block in RAM
+  // across consecutive HTTP Range requests (eliminates redundant downloads & OpenPGP decrypts).
+  warmSeekable: SeekableReadableStream | null;
+  warmCursor: number;
+  warmBusy: boolean;
+  warmSupportsSeek: boolean;
 }
 
 const sessionCache = new Map<string, ProtonResolvedSession>();
 const inflightResolves = new Map<string, Promise<ProtonResolvedSession>>();
+const segmentCache = new Map<string, CachedByteSegment>();
+let segmentCacheTotalBytes = 0;
+
+function closeWarmStream(session: ProtonResolvedSession) {
+  const s = session.warmSeekable;
+  session.warmSeekable = null;
+  session.warmCursor = 0;
+  if (s) {
+    void s.cancel().catch(() => {});
+  }
+}
+
+function evictSegmentsIfNeeded(incomingBytes = 0) {
+  const now = Date.now();
+  for (const [k, seg] of segmentCache.entries()) {
+    if (now > seg.expiresAt) {
+      segmentCacheTotalBytes -= seg.data.byteLength;
+      segmentCache.delete(k);
+    }
+  }
+  while (segmentCacheTotalBytes + incomingBytes > SEGMENT_CACHE_MAX_BYTES && segmentCache.size > 0) {
+    const oldestKey = segmentCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = segmentCache.get(oldestKey);
+    if (oldest) segmentCacheTotalBytes -= oldest.data.byteLength;
+    segmentCache.delete(oldestKey);
+  }
+}
+
+function cacheSegment(sessionKey: string, start: number, data: Uint8Array) {
+  if (data.byteLength === 0 || data.byteLength > 4 * 1024 * 1024) return;
+  const segKey = `${sessionKey}:${start}:${data.byteLength}`;
+  const prev = segmentCache.get(segKey);
+  if (prev) {
+    segmentCacheTotalBytes -= prev.data.byteLength;
+    segmentCache.delete(segKey);
+  }
+  evictSegmentsIfNeeded(data.byteLength);
+  segmentCache.set(segKey, {
+    start,
+    end: start + data.byteLength - 1,
+    data,
+    expiresAt: Date.now() + SEGMENT_CACHE_TTL_MS,
+  });
+  segmentCacheTotalBytes += data.byteLength;
+}
+
+function tryReadFromSegmentCache(
+  sessionKey: string,
+  start: number,
+  end: number
+): Uint8Array | null {
+  const now = Date.now();
+  const prefix = `${sessionKey}:`;
+  for (const [k, seg] of segmentCache.entries()) {
+    if (!k.startsWith(prefix)) continue;
+    if (now > seg.expiresAt) {
+      segmentCacheTotalBytes -= seg.data.byteLength;
+      segmentCache.delete(k);
+      continue;
+    }
+    if (start >= seg.start && end <= seg.end) {
+      // Touch LRU position
+      segmentCache.delete(k);
+      segmentCache.set(k, seg);
+      return seg.data.subarray(start - seg.start, end - seg.start + 1);
+    }
+  }
+  return null;
+}
+
+function clearSessionSegments(sessionKey: string) {
+  const prefix = `${sessionKey}:`;
+  for (const [k, seg] of segmentCache.entries()) {
+    if (k.startsWith(prefix)) {
+      segmentCacheTotalBytes -= seg.data.byteLength;
+      segmentCache.delete(k);
+    }
+  }
+}
 
 function evictOldSessions() {
   const now = Date.now();
   for (const [k, v] of sessionCache.entries()) {
-    if (now > v.expiresAt) sessionCache.delete(k);
+    if (now > v.expiresAt) {
+      closeWarmStream(v);
+      clearSessionSegments(v.key);
+      sessionCache.delete(k);
+    }
   }
   while (sessionCache.size >= SESSION_CACHE_MAX_ITEMS) {
     const oldestKey = sessionCache.keys().next().value;
     if (!oldestKey) break;
+    const oldSession = sessionCache.get(oldestKey);
+    if (oldSession) {
+      closeWarmStream(oldSession);
+      clearSessionSegments(oldSession.key);
+    }
     sessionCache.delete(oldestKey);
   }
 }
@@ -282,6 +387,11 @@ export function invalidateProtonSession(protonUrl: string, customPassword?: stri
     .update(`${protonUrl}|${customPassword || ''}`)
     .digest('hex')
     .slice(0, 32);
+  const existing = sessionCache.get(key);
+  if (existing) {
+    closeWarmStream(existing);
+    clearSessionSegments(existing.key);
+  }
   sessionCache.delete(key);
 }
 
@@ -408,6 +518,10 @@ export async function resolveProtonShareSession(
       mimeType,
       sizeBytes,
       expiresAt: Date.now() + SESSION_CACHE_TTL_MS,
+      warmSeekable: null,
+      warmCursor: 0,
+      warmBusy: false,
+      warmSupportsSeek: true,
     };
 
     evictOldSessions();
@@ -423,22 +537,109 @@ export async function resolveProtonShareSession(
   }
 }
 
+async function readExactFromSeekable(
+  seekable: SeekableReadableStream,
+  targetBytes: number,
+  signal?: AbortSignal
+): Promise<{ data: Uint8Array; done: boolean }> {
+  const chunks: Uint8Array[] = [];
+  let collected = 0;
+  let reachedEnd = false;
+  while (collected < targetBytes) {
+    if (signal?.aborted) break;
+    const remaining = targetBytes - collected;
+    const { value, done } = await seekable.read(remaining);
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      collected += value.byteLength;
+    }
+    if (done) {
+      reachedEnd = true;
+      break;
+    }
+  }
+  return { data: concatUint8Arrays(chunks, collected), done: reachedEnd };
+}
+
 export async function readProtonByteRange(
   session: ProtonResolvedSession,
   start: number,
   end: number,
   signal?: AbortSignal
 ): Promise<Uint8Array> {
+  // 1) Instant RAM hit for scrubbed / replayed / overlapping segments
+  const cached = tryReadFromSegmentCache(session.key, start, end);
+  if (cached) {
+    return cached;
+  }
+
+  const targetBytes = Math.max(1, end - start + 1);
+
+  // 2) Fast path: reuse warm SeekableReadableStream so Proton's 4 MiB encrypted block
+  //    stays decrypted in memory across consecutive Range requests.
+  if (session.warmSupportsSeek && !session.warmBusy) {
+    session.warmBusy = true;
+    try {
+      if (!session.warmSeekable) {
+        const downloader = await session.publicClient.getFileDownloader(session.nodeUid);
+        const claimedSize = downloader.getClaimedSizeInBytes() ?? session.sizeBytes;
+        if (claimedSize > 0 && claimedSize !== session.sizeBytes) {
+          session.sizeBytes = claimedSize;
+        }
+        try {
+          session.warmSeekable = downloader.getSeekableStream();
+          session.warmCursor = 0;
+        } catch {
+          session.warmSupportsSeek = false;
+          throw new Error('NO_SEEKABLE_SUPPORT');
+        }
+      }
+
+      if (start !== session.warmCursor) {
+        await session.warmSeekable.seek(start);
+        session.warmCursor = start;
+      }
+
+      const { data, done } = await readExactFromSeekable(session.warmSeekable, targetBytes, signal);
+      session.warmCursor += data.byteLength;
+      if (done) {
+        closeWarmStream(session);
+      }
+      if (!signal?.aborted && data.byteLength > 0) {
+        cacheSegment(session.key, start, data);
+      }
+      return data;
+    } catch (err) {
+      const isNoSeek = err instanceof Error && err.message === 'NO_SEEKABLE_SUPPORT';
+      if (!isNoSeek) {
+        closeWarmStream(session);
+        // Fall through to one clean standalone read attempt only if not aborted
+        if (signal?.aborted) throw err;
+      }
+    } finally {
+      session.warmBusy = false;
+    }
+  }
+
+  // 3) Parallel / fallback path (used when warm stream is busy with another concurrent Range
+  //    request such as MP4 moov tail fetch, or for legacy files without claimedBlockSizes).
   const downloader = await session.publicClient.getFileDownloader(session.nodeUid, signal);
   const claimedSize = downloader.getClaimedSizeInBytes() ?? session.sizeBytes;
   if (claimedSize > 0 && claimedSize !== session.sizeBytes) {
     session.sizeBytes = claimedSize;
   }
 
-  let seekable: SeekableReadableStream;
-  try {
-    seekable = downloader.getSeekableStream();
-  } catch {
+  let seekable: SeekableReadableStream | null = null;
+  if (session.warmSupportsSeek) {
+    try {
+      seekable = downloader.getSeekableStream();
+    } catch {
+      session.warmSupportsSeek = false;
+      seekable = null;
+    }
+  }
+
+  if (!seekable) {
     const chunks: Uint8Array[] = [];
     let collected = 0;
     let totalRead = 0;
@@ -458,27 +659,18 @@ export async function readProtonByteRange(
     const controller = downloader.unsafeDownloadToStream(writable);
     signal?.addEventListener('abort', () => controller.pause(), { once: true });
     await controller.completion();
-    return concatUint8Arrays(chunks, collected);
+    const result = concatUint8Arrays(chunks, collected);
+    cacheSegment(session.key, start, result);
+    return result;
   }
 
   try {
     if (start > 0) {
       await seekable.seek(start);
     }
-    const targetBytes = Math.max(1, end - start + 1);
-    const chunks: Uint8Array[] = [];
-    let collected = 0;
-    while (collected < targetBytes) {
-      if (signal?.aborted) break;
-      const remaining = targetBytes - collected;
-      const { value, done } = await seekable.read(remaining);
-      if (value && value.byteLength > 0) {
-        chunks.push(value);
-        collected += value.byteLength;
-      }
-      if (done) break;
-    }
-    return concatUint8Arrays(chunks, collected);
+    const { data } = await readExactFromSeekable(seekable, targetBytes, signal);
+    cacheSegment(session.key, start, data);
+    return data;
   } finally {
     try {
       await seekable.cancel();
@@ -509,11 +701,11 @@ export function parseSafeHttpRange(
   maxChunkBytes = PROTON_MAX_CHUNK_BYTES
 ): { start: number; end: number; status: 200 | 206 } | { invalid: true } {
   if (totalSize <= 0) {
-    return { start: 0, end: maxChunkBytes - 1, status: 200 };
+    return { start: 0, end: PROTON_INITIAL_CHUNK_BYTES - 1, status: 200 };
   }
 
   if (!rawRange) {
-    const end = Math.min(totalSize - 1, maxChunkBytes - 1);
+    const end = Math.min(totalSize - 1, PROTON_INITIAL_CHUNK_BYTES - 1);
     return {
       start: 0,
       end,
@@ -534,6 +726,13 @@ export function parseSafeHttpRange(
     return { invalid: true };
   }
 
-  const cappedEnd = Math.min(totalSize - 1, requestedEnd, start + maxChunkBytes - 1);
+  // Send a snappier 1 MB chunk for the initial open-ended bytes=0- request so the first frame
+  // appears immediately while the rest of Proton's 4 MiB block stays warm in memory.
+  const isInitialOpenRequest = start === 0 && !m[2];
+  const effectiveCap = isInitialOpenRequest
+    ? Math.min(maxChunkBytes, PROTON_INITIAL_CHUNK_BYTES)
+    : maxChunkBytes;
+
+  const cappedEnd = Math.min(totalSize - 1, requestedEnd, start + effectiveCap - 1);
   return { start, end: cappedEnd, status: 206 };
 }

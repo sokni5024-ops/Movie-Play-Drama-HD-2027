@@ -1160,7 +1160,7 @@ async function startServer() {
         res.setHeader('Content-Type', session.mimeType);
         res.setHeader('Accept-Ranges', 'bytes');
         if (totalSize > 0) res.setHeader('Content-Length', String(totalSize));
-        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Cache-Control', 'private, max-age=600');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.status(200).end();
         return;
@@ -1184,7 +1184,7 @@ async function startServer() {
       res.setHeader('Content-Type', session.mimeType);
       res.setHeader('Content-Disposition', 'inline');
       res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Cache-Control', 'private, max-age=600');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Length', String(bytes.byteLength));
       if (responseStatus === 206 && actualSize > 0 && bytes.byteLength > 0) {

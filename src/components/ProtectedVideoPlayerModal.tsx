@@ -616,6 +616,9 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                 onLoadedMetadata={(e) => {
                   void attemptAutoPlay(e.currentTarget, nativeSourceKey);
                 }}
+                onLoadedData={() => {
+                  setVideoBuffering(false);
+                }}
                 onCanPlay={(e) => {
                   setVideoBuffering(false);
                   void attemptAutoPlay(e.currentTarget, nativeSourceKey);
@@ -651,11 +654,11 @@ export const ProtectedVideoPlayerModal: React.FC<ProtectedVideoPlayerModalProps>
                 className="w-full h-full bg-black"
               />
 
-              {/* Subtle Buffering Indicator */}
+              {/* Subtle Buffering Indicator (positioned cleanly so it never overlaps native play icon) */}
               {videoBuffering && !needsManualPlay && (
-                <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30">
-                  <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-black/75 border border-white/15 text-xs font-semibold text-white">
-                    <Loader2 className="w-4 h-4 animate-spin text-[#2AABEE]" />
+                <div className="pointer-events-none absolute bottom-14 left-1/2 -translate-x-1/2 z-10">
+                  <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-black/80 border border-white/15 text-xs font-semibold text-white shadow-lg">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2AABEE]" />
                     <span>កំពុងផ្ទុកវីដេអូ...</span>
                   </div>
                 </div>
