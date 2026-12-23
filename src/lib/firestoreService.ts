@@ -65,6 +65,7 @@ import {
   sanitizeDownloaderTargetUrl,
 } from './videoDownloaderConfig';
 import { normalizeVideoTranslateConfig } from './videoTranslateConfig';
+import { normalizeButtonAdGates } from './buttonAdGates';
 import type {
   AdItem,
   AnnouncementItem,
@@ -467,6 +468,11 @@ export async function saveChannelSettings(settings: ChannelSettings): Promise<vo
             videoTranslateConfig: normalizeVideoTranslateConfig(
               settings.videoTranslateConfig
             ),
+          }
+        : {}),
+      ...(settings.buttonAdGates
+        ? {
+            buttonAdGates: normalizeButtonAdGates(settings.buttonAdGates),
           }
         : {}),
       updatedAt: serverTimestamp(),

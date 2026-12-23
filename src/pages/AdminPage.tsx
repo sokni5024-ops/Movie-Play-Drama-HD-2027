@@ -828,6 +828,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
         {activeTab === 'downloader' && (
           <AdminVideoDownloaderTab
             settings={settings}
+            ads={ads}
+            sponsors={sponsors}
+            promoVideos={promoVideos}
             onNotify={handleAdminNotify}
           />
         )}
@@ -835,6 +838,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
         {activeTab === 'translate' && (
           <AdminVideoTranslateTab
             settings={settings}
+            ads={ads}
+            sponsors={sponsors}
+            promoVideos={promoVideos}
             onNotify={handleAdminNotify}
           />
         )}

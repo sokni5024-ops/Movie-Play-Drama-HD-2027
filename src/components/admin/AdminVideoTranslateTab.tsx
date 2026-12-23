@@ -35,14 +35,21 @@ import {
   normalizeVideoTranslateConfig,
 } from '../../lib/videoTranslateConfig';
 import { VideoTranslateModal } from '../VideoTranslateModal';
+import { AdminButtonAdsPanel } from './AdminButtonAdsPanel';
 import type {
+  AdItem,
   ChannelSettings,
+  PromoVideoItem,
+  SponsorItem,
   VideoDownloaderAccessMode,
   VideoDownloaderConfig,
 } from '../../types/models';
 
 interface AdminVideoTranslateTabProps {
   settings: ChannelSettings;
+  ads?: AdItem[];
+  sponsors?: SponsorItem[];
+  promoVideos?: PromoVideoItem[];
   onNotify?: (msg: string, tone?: 'success' | 'info' | 'error') => void;
 }
 
@@ -80,6 +87,9 @@ const ACCESS_MODE_OPTIONS: Array<{
 
 export const AdminVideoTranslateTab: React.FC<AdminVideoTranslateTabProps> = ({
   settings,
+  ads = [],
+  sponsors = [],
+  promoVideos = [],
   onNotify,
 }) => {
   const [config, setConfig] = useState<VideoDownloaderConfig>(() =>
@@ -894,6 +904,15 @@ export const AdminVideoTranslateTab: React.FC<AdminVideoTranslateTabProps> = ({
           </button>
         </div>
       </form>
+
+      {/* Inline Ads & Promotion Video Gate Configuration for NTB Video Translate Button */}
+      <AdminButtonAdsPanel
+        settings={settings}
+        ads={ads}
+        sponsors={sponsors}
+        promoVideos={promoVideos}
+        focusKey="video_translate"
+      />
 
       <VideoTranslateModal
         isOpen={previewOpen}

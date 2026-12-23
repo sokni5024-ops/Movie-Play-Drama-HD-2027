@@ -33,14 +33,21 @@ import {
   sanitizeDownloaderTargetUrl,
 } from '../../lib/videoDownloaderConfig';
 import { VideoDownloaderModal } from '../VideoDownloaderModal';
+import { AdminButtonAdsPanel } from './AdminButtonAdsPanel';
 import type {
+  AdItem,
   ChannelSettings,
+  PromoVideoItem,
+  SponsorItem,
   VideoDownloaderAccessMode,
   VideoDownloaderConfig,
 } from '../../types/models';
 
 interface AdminVideoDownloaderTabProps {
   settings: ChannelSettings;
+  ads?: AdItem[];
+  sponsors?: SponsorItem[];
+  promoVideos?: PromoVideoItem[];
   onNotify?: (msg: string, tone?: 'success' | 'info' | 'error') => void;
 }
 
@@ -78,6 +85,9 @@ const ACCESS_MODE_OPTIONS: Array<{
 
 export const AdminVideoDownloaderTab: React.FC<AdminVideoDownloaderTabProps> = ({
   settings,
+  ads = [],
+  sponsors = [],
+  promoVideos = [],
   onNotify,
 }) => {
   const [config, setConfig] = useState<VideoDownloaderConfig>(() =>
@@ -917,6 +927,15 @@ export const AdminVideoDownloaderTab: React.FC<AdminVideoDownloaderTabProps> = (
           </button>
         </div>
       </form>
+
+      {/* Inline Ads & Promotion Video Gate Configuration for Video Downloader Button */}
+      <AdminButtonAdsPanel
+        settings={settings}
+        ads={ads}
+        sponsors={sponsors}
+        promoVideos={promoVideos}
+        focusKey="video_downloader"
+      />
 
       {/* Live Preview Modal inside Admin Manager */}
       <VideoDownloaderModal

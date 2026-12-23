@@ -40,6 +40,7 @@ import {
   STARTER_DISTROKID_CARDS,
 } from '../../lib/seedData';
 import { BulkMediaImporter } from './BulkMediaImporter';
+import { AdminButtonAdsPanel } from './AdminButtonAdsPanel';
 import { DISTROKID_SIZE_INFO, DistroKidPromoCardView } from '../DistroKidPromoCards';
 import { HumanVerifyGuideCard } from '../HumanVerifyGuideCard';
 import { computePreLinkStepDurations, formatCountdownLabel } from '../PreLinkAdModal';
@@ -88,7 +89,7 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
   promoVideos,
   distroKidCards,
 }) => {
-  const [subTab, setSubTab] = useState<'ads' | 'sponsors' | 'promos' | 'distrokid'>('ads');
+  const [subTab, setSubTab] = useState<'ads' | 'sponsors' | 'promos' | 'distrokid' | 'button_ads'>('ads');
   const [countdown, setCountdown] = useState(settings.preLinkCountdownSeconds ?? 10);
   const [autoRedirect, setAutoRedirect] = useState(Boolean(settings.autoRedirectAfterCountdown));
   const [step2Enabled, setStep2Enabled] = useState(settings.preLinkStep2Enabled !== false);
@@ -1008,6 +1009,7 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
               { id: 'sponsors', label: `Sponsors (${sponsors.length})` },
               { id: 'promos', label: `Promo Videos (${promoVideos.length})` },
               { id: 'distrokid', label: `DistroKid Cards (${distroKidCards.length})` },
+              { id: 'button_ads', label: 'Button Ads (តាមប៊ូតុង)' },
             ] as const
           ).map((tab) => (
             <button
@@ -1018,6 +1020,8 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
                 subTab === tab.id
                   ? tab.id === 'distrokid'
                     ? 'bg-emerald-600 text-white'
+                    : tab.id === 'button_ads'
+                    ? 'bg-[#FF2E4D] text-white'
                     : 'bg-[#0088CC] text-white'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
@@ -1040,6 +1044,7 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
               Bulk Import (Links · .txt · Folder · ZIP/RAR)
             </button>
           )}
+          {subTab !== 'button_ads' && (
           <button
             type="button"
             onClick={() => {
@@ -1149,6 +1154,7 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
               ? 'Promo Video'
               : 'DistroKid Card'}
           </button>
+          )}
         </div>
       </div>
 
@@ -2051,6 +2057,15 @@ export const AdminMonetizationTab: React.FC<AdminMonetizationTabProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {subTab === 'button_ads' && (
+        <AdminButtonAdsPanel
+          settings={settings}
+          ads={ads}
+          sponsors={sponsors}
+          promoVideos={promoVideos}
+        />
       )}
     </div>
   );

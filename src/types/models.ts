@@ -443,8 +443,40 @@ export interface ChannelSettings {
   annualCoinGiveaway?: AnnualCoinGiveawayConfig;
   videoDownloaderConfig?: VideoDownloaderConfig;
   videoTranslateConfig?: VideoDownloaderConfig;
+  buttonAdGates?: ButtonAdGatesConfig;
   showDirectWatchButtons?: boolean;
   updatedAt?: Timestamp | number | string;
+}
+
+export type ButtonAdGateKey =
+  | 'video_downloader'
+  | 'video_translate'
+  | 'coin_wallet'
+  | 'earn_ads'
+  | 'invite_friends'
+  | 'get_vip'
+  | 'community_tab'
+  | 'how_to_watch'
+  | 'notifications'
+  | 'episode_detail';
+
+export interface ButtonAdGateRule {
+  enabled: boolean;
+  showAds: boolean;
+  showSponsors: boolean;
+  showPromoVideos: boolean;
+  selectedAdIds: string[];
+  selectedSponsorIds: string[];
+  selectedPromoIds: string[];
+  countdownSeconds: number;
+  cooldownMinutes: number;
+  vipBypass: boolean;
+  adminBypass: boolean;
+}
+
+export interface ButtonAdGatesConfig {
+  enabled: boolean;
+  rules: Partial<Record<ButtonAdGateKey, ButtonAdGateRule>>;
 }
 
 export type VideoDownloaderAccessMode = 'public' | 'vip_only' | 'pin_lock' | 'admin_only';

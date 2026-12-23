@@ -121,6 +121,11 @@ import {
 } from '../lib/firestoreService';
 import { sanitizeExternalUrl, sanitizeImageSrc } from '../lib/imageUtils';
 import { getTodayDateKey, isEffectiveSafeMode } from '../lib/quotaGuard';
+import {
+  getButtonAdGateRule,
+  normalizeButtonAdGates,
+  shouldRunButtonAdGate,
+} from '../lib/buttonAdGates';
 import { normalizeVideoDownloaderConfig } from '../lib/videoDownloaderConfig';
 import { normalizeVideoTranslateConfig } from '../lib/videoTranslateConfig';
 import {
@@ -134,6 +139,7 @@ import {
   PromoVideoCard,
   SponsorBannerCard,
 } from '../components/AdCreativeSlot';
+import { ButtonAdGateModal } from '../components/ButtonAdGateModal';
 import { CoinGiftClaimModal } from '../components/CoinGiftClaimModal';
 import { CoinUnlockModal } from '../components/CoinUnlockModal';
 import { CoinWalletModal, type WalletModalTab } from '../components/CoinWalletModal';
@@ -157,6 +163,7 @@ import type {
   AdItem,
   AnnouncementItem,
   AnnualGiveawayRound,
+  ButtonAdGateKey,
   ChannelSettings,
   CoinTopUpRequestItem,
   CoinTransferItem,
@@ -266,6 +273,10 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const [togglingDownloaderLock, setTogglingDownloaderLock] = useState(false);
   const [translateModalOpen, setTranslateModalOpen] = useState(false);
   const [togglingTranslateLock, setTogglingTranslateLock] = useState(false);
+  const [buttonGateState, setButtonGateState] = useState<{
+    key: ButtonAdGateKey;
+    action: () => void;
+  } | null>(null);
   const [preLinkTarget, setPreLinkTarget] = useState<WatchTarget | null>(null);
   const [protectedPlayerState, setProtectedPlayerState] = useState<{
     target: WatchTarget;
@@ -337,6 +348,20 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
   const translateCfg = useMemo(
     () => normalizeVideoTranslateConfig(settings.videoTranslateConfig),
     [settings.videoTranslateConfig]
+  );
+  const buttonAdGatesCfg = useMemo(
+    () => normalizeButtonAdGates(settings.buttonAdGates),
+    [settings.buttonAdGates]
+  );
+  const runWithButtonAdGate = useCallback(
+    (key: ButtonAdGateKey, action: () => void) => {
+      if (shouldRunButtonAdGate(buttonAdGatesCfg, key, { isVip, isAdmin: Boolean(adminUser) })) {
+        setButtonGateState({ key, action });
+        return;
+      }
+      action();
+    },
+    [buttonAdGatesCfg, isVip, adminUser]
   );
   const rewardCoins = Math.max(0, Number(settings.referralRewardCoins ?? 10) || 0);
   const referralEnabled = settings.referralEnabled !== false;
@@ -1375,7 +1400,11 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => (pendingGifts.length > 0 ? setGiftModalOpen(true) : openWalletModal('topup'))}
+              onClick={() =>
+                pendingGifts.length > 0
+                  ? setGiftModalOpen(true)
+                  : runWithButtonAdGate('coin_wallet', () => openWalletModal('topup'))
+              }
               title={`Gold Coin Wallet, 4-Digit Code & Top-Up (${coinLabel})`}
               className="relative min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-mono font-bold whitespace-nowrap shrink-0 transition-colors"
             >
@@ -1394,7 +1423,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 Boolean(adminUser)) && (
                 <button
                   type="button"
-                  onClick={() => setDownloaderModalOpen(true)}
+                  onClick={() =>
+                    runWithButtonAdGate('video_downloader', () => setDownloaderModalOpen(true))
+                  }
                   aria-label={downloaderCfg.title}
                   title={downloaderCfg.title}
                   className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 px-3 py-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
@@ -1413,7 +1444,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 Boolean(adminUser)) && (
                 <button
                   type="button"
-                  onClick={() => setTranslateModalOpen(true)}
+                  onClick={() =>
+                    runWithButtonAdGate('video_translate', () => setTranslateModalOpen(true))
+                  }
                   aria-label={translateCfg.title}
                   title={translateCfg.title}
                   className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
@@ -1428,7 +1461,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
             <button
               type="button"
-              onClick={() => setNotesModalOpen(true)}
+              onClick={() => runWithButtonAdGate('how_to_watch', () => setNotesModalOpen(true))}
               aria-label="របៀបប្រើប្រាស់ និងមើលរឿង (Notes)"
               title="របៀបប្រើប្រាស់ និងមើលរឿង (Notes)"
               className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
@@ -1439,7 +1472,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
             <button
               type="button"
-              onClick={handleOpenNotifications}
+              onClick={() => runWithButtonAdGate('notifications', handleOpenNotifications)}
               aria-label="Channel notifications"
               className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
             >
@@ -1462,7 +1495,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
             <button
               type="button"
-              onClick={() => setVipModalOpen(true)}
+              onClick={() => runWithButtonAdGate('get_vip', () => setVipModalOpen(true))}
               className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 transition-colors ${
                 isVip
                   ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35'
@@ -1634,7 +1667,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                onClick={() => openWalletModal('topup')}
+                onClick={() => runWithButtonAdGate('coin_wallet', () => openWalletModal('topup'))}
                 className="py-2 px-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors"
               >
                 <CreditCard className="w-3.5 h-3.5" />
@@ -1642,7 +1675,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               </button>
               <button
                 type="button"
-                onClick={() => openWalletModal('earn_ads')}
+                onClick={() => runWithButtonAdGate('earn_ads', () => openWalletModal('earn_ads'))}
                 className="py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -1650,7 +1683,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
               </button>
               <button
                 type="button"
-                onClick={() => openWalletModal('invite')}
+                onClick={() =>
+                  runWithButtonAdGate('invite_friends', () => openWalletModal('invite'))
+                }
                 className="py-2 px-2 rounded-xl bg-[#FF2E4D] hover:bg-[#E6203E] text-white text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors"
               >
                 <UserPlus className="w-3.5 h-3.5" />
@@ -1703,7 +1738,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDownloaderModalOpen(true)}
+                  onClick={() =>
+                    runWithButtonAdGate('video_downloader', () => setDownloaderModalOpen(true))
+                  }
                   className="w-full min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -1748,7 +1785,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                 </div>
                 <button
                   type="button"
-                  onClick={() => setTranslateModalOpen(true)}
+                  onClick={() =>
+                    runWithButtonAdGate('video_translate', () => setTranslateModalOpen(true))
+                  }
                   className="w-full min-h-[38px] rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Languages className="w-3.5 h-3.5" />
@@ -2485,7 +2524,13 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setTypeFilter(tab.id)}
+                    onClick={() => {
+                      if (tab.id === 'community') {
+                        runWithButtonAdGate('community_tab', () => setTypeFilter(tab.id));
+                      } else {
+                        setTypeFilter(tab.id);
+                      }
+                    }}
                     className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-bold rounded-xl whitespace-nowrap transition-colors ${
                       typeFilter === tab.id
                         ? tab.id === 'community'
@@ -2511,7 +2556,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setDownloaderModalOpen(true)}
+                        onClick={() =>
+                          runWithButtonAdGate('video_downloader', () => setDownloaderModalOpen(true))
+                        }
                         className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-xs font-bold whitespace-nowrap transition-colors"
                       >
                         <Download className="w-3.5 h-3.5 shrink-0" />
@@ -2568,7 +2615,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setTranslateModalOpen(true)}
+                        onClick={() =>
+                          runWithButtonAdGate('video_translate', () => setTranslateModalOpen(true))
+                        }
                         className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 hover:bg-violet-500/25 text-violet-700 dark:text-violet-300 text-xs font-bold whitespace-nowrap transition-colors"
                       >
                         <Languages className="w-3.5 h-3.5 shrink-0" />
@@ -2749,7 +2798,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
                       onTriggerWatch={handleTriggerWatch}
                       onRequestVip={() => setVipModalOpen(true)}
                       onRequestCoinUnlock={(t) => setCoinUnlockTarget(t)}
-                      onOpenDetail={(m) => setDetailMovie(m)}
+                      onOpenDetail={(m) =>
+                        runWithButtonAdGate('episode_detail', () => setDetailMovie(m))
+                      }
                     />
                   );
 
@@ -2990,7 +3041,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             type="button"
             onClick={() => {
               setQuickShareOpen(false);
-              openWalletModal('invite');
+              runWithButtonAdGate('invite_friends', () => openWalletModal('invite'));
             }}
             className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-full bg-[#FF2E4D] hover:bg-[#E6203E] text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap"
           >
@@ -3033,7 +3084,7 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             type="button"
             onClick={() => {
               setQuickShareOpen(false);
-              setVipModalOpen(true);
+              runWithButtonAdGate('get_vip', () => setVipModalOpen(true));
             }}
             className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-full border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#0B0D12] hover:bg-slate-200 dark:hover:bg-white/10 text-slate-800 dark:text-slate-100 text-xs font-semibold whitespace-nowrap transition-colors"
           >
@@ -3272,6 +3323,31 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
         onTriggerWatch={handleTriggerWatch}
         onRequestVip={() => setVipModalOpen(true)}
         onRequestCoinUnlock={(t) => setCoinUnlockTarget(t)}
+      />
+
+      {/* Configurable Ads & Promotion Video Gate Modal for Feature & Key Buttons */}
+      <ButtonAdGateModal
+        open={Boolean(buttonGateState)}
+        gateKey={buttonGateState?.key || null}
+        rule={
+          buttonGateState
+            ? getButtonAdGateRule(buttonAdGatesCfg, buttonGateState.key)
+            : null
+        }
+        ads={rotatedAds}
+        sponsors={rotatedSponsors}
+        promoVideos={promoVideos}
+        rotationEpoch={rotationEpoch}
+        onClickAd={(ad) => handleTrackAdClick(ad, false)}
+        onClickSponsor={(sp) => handleTrackSponsorClick(sp, false)}
+        onClickPromo={(pr) => handleTrackPromoClick(pr, false)}
+        onOpenVip={() => setVipModalOpen(true)}
+        onProceed={() => {
+          const pending = buttonGateState;
+          setButtonGateState(null);
+          pending?.action();
+        }}
+        onClose={() => setButtonGateState(null)}
       />
     </div>
   );
