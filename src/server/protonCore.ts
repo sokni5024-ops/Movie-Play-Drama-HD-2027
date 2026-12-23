@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import module from 'node:module';
 import type {
   ProtonDriveAccount,
   ProtonDriveHTTPClient,
@@ -8,6 +7,17 @@ import type {
   SeekableReadableStream,
 } from '@protontech/drive-sdk';
 import type { ProtonDrivePublicLinkClient } from '@protontech/drive-sdk/dist/protonDrivePublicLinkClient';
+import {
+  CryptoProxy,
+  MemoryCache,
+  NodeType,
+  OpenPGPCryptoWithCryptoProxy,
+  ProtonDriveClient,
+  computeKeyPassword,
+  generateKeySalt,
+  getSrp,
+  initProtonCrypto,
+} from './protonSdkBundle.mjs';
 
 // Keep response chunks capped at 3 MB so HTTP 206 Range streaming works smoothly on both
 // Node.js (server.ts) and Vercel Serverless (4.5 MB response payload cap).
@@ -16,91 +26,47 @@ export const PROTON_MAX_CHUNK_BYTES = 3 * 1024 * 1024;
 const SESSION_CACHE_TTL_MS = 20 * 60 * 1000;
 const SESSION_CACHE_MAX_ITEMS = 24;
 const PROTON_APP_VERSION = 'web-drive@5.2.0';
-const PROTON_TOKEN_SECRET =
-  process.env.VIDEO_STREAM_SECRET && process.env.VIDEO_STREAM_SECRET.trim().length >= 16
-    ? process.env.VIDEO_STREAM_SECRET.trim()
-    : process.env.VERCEL_PROJECT_ID
-      ? `proton-stream:${process.env.VERCEL_PROJECT_ID}:${process.env.VITE_FIREBASE_PROJECT_ID || ''}`
-      : crypto.randomBytes(32).toString('hex');
 
-const PROTON_TOKEN_KEY = crypto.createHash('sha256').update(PROTON_TOKEN_SECRET).digest();
-
-interface LoadedProtonSdk {
-  MemoryCache: typeof import('@protontech/drive-sdk').MemoryCache;
-  NodeType: typeof import('@protontech/drive-sdk').NodeType;
-  OpenPGPCryptoWithCryptoProxy: typeof import('@protontech/drive-sdk').OpenPGPCryptoWithCryptoProxy;
-  ProtonDriveClient: typeof import('@protontech/drive-sdk').ProtonDriveClient;
-  CryptoProxy: typeof import('@protontech/crypto').CryptoProxy;
-  computeKeyPassword: typeof import('@protontech/crypto/srp').computeKeyPassword;
-  generateKeySalt: typeof import('@protontech/crypto/srp').generateKeySalt;
-  getSrp: typeof import('@protontech/crypto/srp').getSrp;
+function resolveTokenSecret(): string {
+  const explicit = process.env.VIDEO_STREAM_SECRET?.trim();
+  if (explicit && explicit.length >= 16) return explicit;
+  const vercelIdentity =
+    process.env.VERCEL_PROJECT_PRODUCTION_URL ||
+    process.env.VERCEL_PROJECT_ID ||
+    process.env.VITE_FIREBASE_APP_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    '';
+  if (process.env.VERCEL && vercelIdentity) {
+    return `proton-stream:${vercelIdentity}`;
+  }
+  return crypto.randomBytes(32).toString('hex');
 }
 
-let sdkLoadPromise: Promise<LoadedProtonSdk> | null = null;
-let openpgpHookRegistered = false;
+const PROTON_TOKEN_KEY = crypto.createHash('sha256').update(resolveTokenSecret()).digest();
 
-function registerOpenPgpNodeHook() {
-  if (openpgpHookRegistered) return;
-  openpgpHookRegistered = true;
-
-  try {
-    const mod = module as typeof module & {
-      registerHooks?: (hooks: {
-        resolve: (
-          specifier: string,
-          context: unknown,
-          nextResolve: (spec: string, ctx: unknown) => { url: string; shortCircuit?: boolean }
-        ) => { url: string; shortCircuit?: boolean };
-      }) => void;
-    };
-
-    if (typeof mod.registerHooks === 'function') {
-      mod.registerHooks({
-        resolve(specifier, context, nextResolve) {
-          if (specifier === 'openpgp/lightweight') {
-            return nextResolve('openpgp', context);
-          }
-          return nextResolve(specifier, context);
-        },
-      });
-    }
-  } catch (err) {
-    console.warn('[protonCore] Could not register openpgp Node resolver hook:', err);
-  }
+interface LoadedProtonSdk {
+  MemoryCache: typeof MemoryCache;
+  NodeType: typeof NodeType;
+  OpenPGPCryptoWithCryptoProxy: typeof OpenPGPCryptoWithCryptoProxy;
+  ProtonDriveClient: typeof ProtonDriveClient;
+  CryptoProxy: typeof CryptoProxy;
+  computeKeyPassword: typeof computeKeyPassword;
+  generateKeySalt: typeof generateKeySalt;
+  getSrp: typeof getSrp;
 }
 
 async function ensureProtonSdk(): Promise<LoadedProtonSdk> {
-  if (sdkLoadPromise) return sdkLoadPromise;
-
-  sdkLoadPromise = (async () => {
-    registerOpenPgpNodeHook();
-    await import('@protontech/crypto/polyfill');
-
-    const [driveSdk, cryptoMod, apiMod, srpMod] = await Promise.all([
-      import('@protontech/drive-sdk'),
-      import('@protontech/crypto'),
-      import('@protontech/crypto/proxy/endpoint/api.ts'),
-      import('@protontech/crypto/srp'),
-    ]);
-
-    cryptoMod.CryptoProxy.setEndpoint(new apiMod.Api());
-
-    return {
-      MemoryCache: driveSdk.MemoryCache,
-      NodeType: driveSdk.NodeType,
-      OpenPGPCryptoWithCryptoProxy: driveSdk.OpenPGPCryptoWithCryptoProxy,
-      ProtonDriveClient: driveSdk.ProtonDriveClient,
-      CryptoProxy: cryptoMod.CryptoProxy,
-      computeKeyPassword: srpMod.computeKeyPassword,
-      generateKeySalt: srpMod.generateKeySalt,
-      getSrp: srpMod.getSrp,
-    };
-  })().catch((err) => {
-    sdkLoadPromise = null;
-    throw err;
-  });
-
-  return sdkLoadPromise;
+  initProtonCrypto();
+  return {
+    MemoryCache,
+    NodeType,
+    OpenPGPCryptoWithCryptoProxy,
+    ProtonDriveClient,
+    CryptoProxy,
+    computeKeyPassword,
+    generateKeySalt,
+    getSrp,
+  };
 }
 
 function isPrivateOrBlockedHostname(hostname: string): boolean {
