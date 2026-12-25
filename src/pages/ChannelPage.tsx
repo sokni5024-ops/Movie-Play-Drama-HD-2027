@@ -2917,26 +2917,28 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
             </div>
           )}
 
-          {/* Quiet Footer (Discreet Admin route entry only; regular viewers cannot access without Admin Google Auth) */}
-          <footer className="pt-6 pb-8 text-center text-xs text-slate-500 dark:text-slate-400 space-y-1.5">
-            <div>
-              {settings.channelName} · {settings.channelHandle}
-            </div>
-            <div className="flex items-center justify-center gap-2 flex-wrap">
-              <span>Direct Google Drive &amp; TeraBox Index</span>
-              <span aria-hidden="true">·</span>
-              <span>Zero Login Required</span>
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                onClick={onOpenAdmin}
-                className="inline-flex items-center gap-1 text-slate-400/80 dark:text-slate-500 hover:text-[#FF2E4D] transition-colors"
-              >
-                <Lock className="w-3 h-3" />
-                Admin
-              </button>
-            </div>
-          </footer>
+          {/* Quiet Footer — visible ONLY to signed-in Admin */}
+          {adminUser && (
+            <footer className="pt-6 pb-8 text-center text-xs text-slate-500 dark:text-slate-400 space-y-1.5">
+              <div>
+                {settings.channelName} · {settings.channelHandle}
+              </div>
+              <div className="flex items-center justify-center gap-2 flex-wrap">
+                <span>Direct Google Drive &amp; TeraBox Index</span>
+                <span aria-hidden="true">·</span>
+                <span>Zero Login Required</span>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={onOpenAdmin}
+                  className="inline-flex items-center gap-1 text-slate-400/80 dark:text-slate-500 hover:text-[#FF2E4D] transition-colors"
+                >
+                  <Lock className="w-3 h-3" />
+                  Admin
+                </button>
+              </div>
+            </footer>
+          )}
         </main>
       </div>
 
