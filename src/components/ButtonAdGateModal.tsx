@@ -146,33 +146,47 @@ export const ButtonAdGateModal: React.FC<ButtonAdGateModalProps> = ({
           </div>
 
           {hasAnyCreative ? (
-            <div className="space-y-3">
-              {creatives.promo && (
-                <PromoVideoCard
-                  promo={creatives.promo}
-                  variant="banner"
-                  onClickPromo={onClickPromo}
-                />
-              )}
-              {creatives.ad && (
-                <AdBannerCard
-                  ad={creatives.ad}
-                  variant="banner"
-                  onClickAd={onClickAd}
-                  onOpenVip={() => {
-                    onClose();
-                    onOpenVip();
-                  }}
-                />
-              )}
-              {creatives.sponsor && (
-                <SponsorBannerCard
-                  sponsor={creatives.sponsor}
-                  variant="banner"
-                  onClickSponsor={onClickSponsor}
-                />
-              )}
-            </div>
+            (() => {
+              const count =
+                (creatives.promo ? 1 : 0) +
+                (creatives.ad ? 1 : 0) +
+                (creatives.sponsor ? 1 : 0);
+              const gridClass =
+                count === 1
+                  ? 'max-w-[260px] mx-auto w-full'
+                  : count === 2
+                  ? 'grid grid-cols-2 gap-3 items-stretch'
+                  : 'grid grid-cols-2 sm:grid-cols-3 gap-3 items-stretch';
+              return (
+                <div className={gridClass}>
+                  {creatives.promo && (
+                    <PromoVideoCard
+                      promo={creatives.promo}
+                      variant="card"
+                      onClickPromo={onClickPromo}
+                    />
+                  )}
+                  {creatives.ad && (
+                    <AdBannerCard
+                      ad={creatives.ad}
+                      variant="card"
+                      onClickAd={onClickAd}
+                      onOpenVip={() => {
+                        onClose();
+                        onOpenVip();
+                      }}
+                    />
+                  )}
+                  {creatives.sponsor && (
+                    <SponsorBannerCard
+                      sponsor={creatives.sponsor}
+                      variant="card"
+                      onClickSponsor={onClickSponsor}
+                    />
+                  )}
+                </div>
+              );
+            })()
           ) : (
             <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0B0D12] p-6 text-center space-y-1.5">
               <Sparkles className="w-6 h-6 text-[#FF2E4D] mx-auto" />

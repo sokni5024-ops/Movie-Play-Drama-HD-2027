@@ -1053,34 +1053,71 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
               </button>
             </div>
 
-            {/* Configured Sponsor / Ad / Promo Video Creatives */}
-            {preLinkAd && (
-              <AdBannerCard
-                ad={preLinkAd}
-                variant="banner"
-                onClickAd={onClickAd}
-                onOpenVip={() => {
-                  onClose();
-                  onOpenVip();
-                }}
-              />
-            )}
+            {/* Configured Sponsor / Ad / Promo Video Creatives — Neat Uniform Website Grid */}
+            {(() => {
+              const activeCreativeCount =
+                (preLinkAd ? 1 : 0) +
+                (preLinkSponsor ? 1 : 0) +
+                (preLinkPromo ? 1 : 0) +
+                (preLinkDistroKid ? 1 : 0);
 
-            {preLinkSponsor && (
-              <SponsorBannerCard sponsor={preLinkSponsor} variant="banner" onClickSponsor={onClickSponsor} />
-            )}
+              if (activeCreativeCount === 0) return null;
 
-            {preLinkPromo && (
-              <PromoVideoCard promo={preLinkPromo} variant="banner" onClickPromo={onClickPromo} />
-            )}
+              const gridClass =
+                activeCreativeCount === 1
+                  ? 'max-w-[260px] mx-auto w-full'
+                  : activeCreativeCount === 3
+                  ? 'grid grid-cols-2 sm:grid-cols-3 gap-3 items-stretch'
+                  : 'grid grid-cols-2 gap-3 items-stretch';
 
-            {preLinkDistroKid && (
-              <DistroKidPromoCardView
-                card={preLinkDistroKid}
-                onClickCard={(card) => onClickDistroKidCard?.(card)}
-                variant="spotlight"
-              />
-            )}
+              return (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                      <span>ផ្ទាំងផ្សព្វផ្សាយ · Sponsored &amp; Promotions</span>
+                    </div>
+                  </div>
+                  <div className={gridClass}>
+                    {preLinkAd && (
+                      <AdBannerCard
+                        ad={preLinkAd}
+                        variant="card"
+                        onClickAd={onClickAd}
+                        onOpenVip={() => {
+                          onClose();
+                          onOpenVip();
+                        }}
+                      />
+                    )}
+
+                    {preLinkSponsor && (
+                      <SponsorBannerCard
+                        sponsor={preLinkSponsor}
+                        variant="card"
+                        onClickSponsor={onClickSponsor}
+                      />
+                    )}
+
+                    {preLinkPromo && (
+                      <PromoVideoCard
+                        promo={preLinkPromo}
+                        variant="card"
+                        onClickPromo={onClickPromo}
+                      />
+                    )}
+
+                    {preLinkDistroKid && (
+                      <DistroKidPromoCardView
+                        card={preLinkDistroKid}
+                        onClickCard={(card) => onClickDistroKidCard?.(card)}
+                        variant="grid_card"
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {!preLinkAd && !preLinkSponsor && !preLinkPromo && !preLinkDistroKid && (
               <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1621] p-6 text-center space-y-2">
@@ -1456,48 +1493,68 @@ export const PreLinkAdModal: React.FC<PreLinkAdModalProps> = ({
                 </div>
               </div>
 
-              {/* Additional Scrollable Sponsored Ads & Partners (Ensures rich, genuine scroll travel) */}
+              {/* Additional Scrollable Sponsored Ads & Partners — Neat Uniform Website Grid */}
               {showcaseAds.length > 0 && (
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     <Sparkles className="w-3.5 h-3.5 text-amber-500" />
                     ផ្ទាំងផ្សព្វផ្សាយពិសេស · Featured Promotions
                   </div>
-                  {showcaseAds.map((ad) => (
-                    <AdBannerCard
-                      key={ad.id}
-                      ad={ad}
-                      variant="banner"
-                      onClickAd={(clicked) => {
-                        onClickAd(clicked);
-                        registerBrowseGesture('down');
-                      }}
-                      onOpenVip={() => {
-                        onClose();
-                        onOpenVip();
-                      }}
-                    />
-                  ))}
+                  <div
+                    className={
+                      showcaseAds.length === 1
+                        ? 'max-w-[260px] mx-auto w-full'
+                        : showcaseAds.length === 2
+                        ? 'grid grid-cols-2 gap-3 items-stretch'
+                        : 'grid grid-cols-2 sm:grid-cols-3 gap-3 items-stretch'
+                    }
+                  >
+                    {showcaseAds.map((ad) => (
+                      <AdBannerCard
+                        key={ad.id}
+                        ad={ad}
+                        variant="card"
+                        onClickAd={(clicked) => {
+                          onClickAd(clicked);
+                          registerBrowseGesture('down');
+                        }}
+                        onOpenVip={() => {
+                          onClose();
+                          onOpenVip();
+                        }}
+                      />
+                    ))}
+                  </div>
                 </div>
               )}
 
               {showcaseSponsors.length > 0 && (
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
                     ដៃគូឧបត្ថម្ភផ្លូវការ · Official Sponsors
                   </div>
-                  {showcaseSponsors.map((sp) => (
-                    <SponsorBannerCard
-                      key={sp.id}
-                      sponsor={sp}
-                      variant="banner"
-                      onClickSponsor={(clicked) => {
-                        onClickSponsor(clicked);
-                        registerBrowseGesture('down');
-                      }}
-                    />
-                  ))}
+                  <div
+                    className={
+                      showcaseSponsors.length === 1
+                        ? 'max-w-[260px] mx-auto w-full'
+                        : showcaseSponsors.length === 2
+                        ? 'grid grid-cols-2 gap-3 items-stretch'
+                        : 'grid grid-cols-2 sm:grid-cols-3 gap-3 items-stretch'
+                    }
+                  >
+                    {showcaseSponsors.map((sp) => (
+                      <SponsorBannerCard
+                        key={sp.id}
+                        sponsor={sp}
+                        variant="card"
+                        onClickSponsor={(clicked) => {
+                          onClickSponsor(clicked);
+                          registerBrowseGesture('down');
+                        }}
+                      />
+                    ))}
+                  </div>
                 </div>
               )}
 
