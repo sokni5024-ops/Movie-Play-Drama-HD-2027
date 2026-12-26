@@ -147,6 +147,7 @@ import { CoinWalletModal, type WalletModalTab } from '../components/CoinWalletMo
 import { CommunityMoviesSection } from '../components/CommunityMoviesSection';
 import { DistroKidPromoCardView, DistroKidPromoShelf } from '../components/DistroKidPromoCards';
 import { DramaDetailModal } from '../components/DramaDetailModal';
+import { LiveClockCalendar } from '../components/LiveClockCalendar';
 import { MoviePostCard } from '../components/MoviePostCard';
 import {
   buildUnifiedChannelUpdates,
@@ -1833,6 +1834,9 @@ export const ChannelPage: React.FC<ChannelPageProps> = ({ theme, onToggleTheme, 
 
         {/* Main Hongguo Short Drama Theater Stage */}
         <main className="flex-1 min-w-0 w-full space-y-4">
+          {/* Live Time (HH:MM:SS) & Interactive Calendar Bar */}
+          <LiveClockCalendar />
+
           {/* Real-Time Content Protection Warning Notification */}
           {securityNotice && (
             <div className="rounded-2xl border border-rose-500/50 bg-rose-500/12 p-4 space-y-1.5 shadow-sm">

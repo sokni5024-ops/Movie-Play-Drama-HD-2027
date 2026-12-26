@@ -71,6 +71,7 @@ import { AdminNotificationsTab } from '../components/admin/AdminNotificationsTab
 import { AdminVideoDownloaderTab } from '../components/admin/AdminVideoDownloaderTab';
 import { AdminVideoTranslateTab } from '../components/admin/AdminVideoTranslateTab';
 import { AdminVipTab } from '../components/admin/AdminVipTab';
+import { LiveClockCalendar } from '../components/LiveClockCalendar';
 import { evaluateCoinDiscountEvent } from '../lib/coinDiscountEngine';
 import type {
   AdItem,
@@ -614,6 +615,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ theme, onToggleTheme, onEx
 
       {/* Main Admin Workspace */}
       <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-5">
+        {/* Live Time (HH:MM:SS) & Interactive Calendar Bar */}
+        <LiveClockCalendar />
+
         {/* Scheduled Auto-Backup Prompt Banner */}
         {autoBackupReady && (
           <div className="rounded-2xl border border-[#2AABEE]/40 bg-[#2AABEE]/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
